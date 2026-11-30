@@ -265,7 +265,7 @@ static void update_enemies(GameState *gs, float dt) {
         if (has_los && dist < 145.0f && fabsf(tdiff) < 0.16f && e->fire_cooldown <= 0.0f) {
             float muzzle_x = e->x + sinf(e->turret_yaw) * 3.4f;
             float muzzle_z = e->z + cosf(e->turret_yaw) * 3.4f;
-            float muzzle_y = world_height_at(&gs->world, muzzle_x, muzzle_z) + 2.3f;
+            float muzzle_y = world_height_at(&gs->world, e->x, e->z) + 2.3f;
             float shot_spd = e->is_super ? 78.0f : 62.0f;
             spawn_shell(gs, false, muzzle_x, muzzle_y, muzzle_z, e->turret_yaw, shot_spd);
             e->fire_cooldown = e->is_super ? frand_range(1.5f, 2.4f) : frand_range(2.2f, 3.6f);
@@ -358,11 +358,13 @@ static void update_shells(GameState *gs, float dt) {
                     float dx = s->x - e->x;
                     float dz = s->z - e->z;
                     if (dx * dx + dz * dz < (TANK_RADIUS + 0.6f) * (TANK_RADIUS + 0.6f)) {
+                        float ey = world_height_at(&gs->world, e->x, e->z);
+                        if (s->y < ey - 0.3f || s->y > ey + 3.2f) continue;
                         e->active = false;
                         s->active = false;
                         gs->score += e->is_super ? 200 : 100;
                         if (gs->score > gs->high_score) gs->high_score = gs->score;
-                        spawn_explosion(gs, e->x, world_height_at(&gs->world, e->x, e->z) + 1.8f, e->z, 28, 24.0f);
+                        spawn_explosion(gs, e->x, ey + 1.8f, e->z, 28, 24.0f);
                         gs->audio.sfx_explode = true;
                         break;
                     }
@@ -370,7 +372,9 @@ static void update_shells(GameState *gs, float dt) {
             } else {
                 float dx = s->x - gs->px;
                 float dz = s->z - gs->pz;
-                if (dx * dx + dz * dz < (TANK_RADIUS + 0.4f) * (TANK_RADIUS + 0.4f)) {
+                float py = world_height_at(&gs->world, gs->px, gs->pz);
+                if (dx * dx + dz * dz < (TANK_RADIUS + 0.4f) * (TANK_RADIUS + 0.4f) &&
+                    s->y >= py - 0.3f && s->y <= py + 3.2f) {
                     s->active = false;
                     if (gs->p_invuln <= 0.0f) {
                         gs->lives--;
@@ -497,7 +501,7 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
     if (in->fire && gs->p_fire_cd <= 0.0f) {
         float mx = gs->px + sinf(gs->pyaw) * 3.2f;
         float mz = gs->pz + cosf(gs->pyaw) * 3.2f;
-        float my = world_height_at(&gs->world, mx, mz) + 2.2f;
+        float my = world_height_at(&gs->world, gs->px, gs->pz) + 2.2f;
         spawn_shell(gs, true, mx, my, mz, gs->pyaw, SHELL_SPEED);
         gs->p_fire_cd = 0.42f;
         gs->p_recoil = 6.0f;
