@@ -374,6 +374,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
     w->num_buildings = 0;
     w->num_fences = 0;
     w->num_trees = 0;
+    w->num_shrubs = 0;
 
     rng_seed(seed);
 
@@ -605,6 +606,34 @@ void world_generate(World *w, int board_num, unsigned int seed) {
             tr->height = rng_float(6.5f, 10.5f);
             tr->radius = rng_float(2.2f, 3.4f);
         }
+    }
+
+    /* 5. Generate Small Shrubs (55 to 85) */
+    int target_shrubs = rng_int(55, 85);
+    for (int attempt = 0; attempt < 350 && w->num_shrubs < target_shrubs; attempt++) {
+        float sx = rng_float(-WORLD_HALF_SIZE + 8.0f, WORLD_HALF_SIZE - 8.0f);
+        float sz = rng_float(-WORLD_HALF_SIZE + 8.0f, WORLD_HALF_SIZE - 8.0f);
+
+        if (dist_sq(sx, sz, w->spawn_x, w->spawn_z) < 12.0f * 12.0f) continue;
+        if (dist_sq(sx, sz, w->goal_x, w->goal_z) < 12.0f * 12.0f) continue;
+
+        bool blocked = false;
+        for (int l = 0; l < w->num_lakes && !blocked; l++) {
+            if (circle_hits_lake(&w->lakes[l], sx, sz, 2.0f)) blocked = true;
+        }
+        for (int b = 0; b < w->num_buildings && !blocked; b++) {
+            if (circle_hits_building(&w->buildings[b], sx, sz, 2.5f)) blocked = true;
+        }
+        if (blocked) continue;
+
+        Shrub *sh = &w->shrubs[w->num_shrubs++];
+        sh->x = sx;
+        sh->z = sz;
+        sh->base_y = world_height_at(w, sx, sz);
+        sh->type = (ShrubType)rng_int(0, 2);
+        sh->height = rng_float(1.2f, 2.1f);
+        sh->radius = rng_float(1.1f, 1.9f);
+        sh->yaw = rng_float(0.0f, 6.283185f);
     }
 }
 
@@ -1049,6 +1078,86 @@ static void draw_tree(SDL_Renderer *ren, const Tree *t, const Camera *cam, const
     }
 }
 
+static void draw_shrub_branch(SDL_Renderer *ren, const Camera *cam, const Viewport *vp,
+                              Vec3 origin, float yaw, float pitch, float len,
+                              int depth, int max_depth, int split,
+                              float yaw_spread, float pitch_delta, Uint8 g_base) {
+    float cp = cosf(pitch);
+    Vec3 tip = vec3(origin.x + cosf(yaw) * cp * len,
+                    origin.y + sinf(pitch) * len,
+                    origin.z + sinf(yaw) * cp * len);
+
+    Uint8 gr = (Uint8)(g_base + (max_depth - depth) * 24);
+    Uint8 bl = (Uint8)(40 + (max_depth - depth) * 10);
+    draw_line_3d(ren, origin, tip, cam, vp, 0, gr, bl, true);
+
+    if (depth <= 0) return;
+
+    float next_len = len * 0.66f;
+    if (split == 3) {
+        draw_shrub_branch(ren, cam, vp, tip, yaw - yaw_spread, pitch + pitch_delta,
+                          next_len, depth - 1, max_depth, 2, yaw_spread * 0.85f, pitch_delta, g_base);
+        draw_shrub_branch(ren, cam, vp, tip, yaw, pitch + pitch_delta * 1.15f,
+                          next_len * 1.05f, depth - 1, max_depth, 2, yaw_spread * 0.85f, pitch_delta, g_base);
+        draw_shrub_branch(ren, cam, vp, tip, yaw + yaw_spread, pitch + pitch_delta * 0.85f,
+                          next_len, depth - 1, max_depth, 2, yaw_spread * 0.85f, pitch_delta, g_base);
+    } else {
+        draw_shrub_branch(ren, cam, vp, tip, yaw - yaw_spread, pitch + pitch_delta,
+                          next_len, depth - 1, max_depth, 2, yaw_spread * 0.88f, pitch_delta, g_base);
+        draw_shrub_branch(ren, cam, vp, tip, yaw + yaw_spread, pitch + pitch_delta * 0.7f,
+                          next_len * 0.92f, depth - 1, max_depth, 2, yaw_spread * 0.88f, pitch_delta, g_base);
+    }
+}
+
+static void draw_shrub(SDL_Renderer *ren, const Shrub *sh, const Camera *cam, const Viewport *vp) {
+    Vec3 root = vec3(sh->x, sh->base_y, sh->z);
+    float low_h = sh->height * 0.24f;
+    float mid_h = sh->height * 0.46f;
+    Vec3 stem_low = vec3(sh->x, sh->base_y + low_h, sh->z);
+    Vec3 stem_mid = vec3(sh->x, sh->base_y + mid_h, sh->z);
+    draw_line_3d(ren, root, stem_mid, cam, vp, 0, 145, 42, true);
+
+    float len = sh->height * 0.56f;
+
+    if (sh->type == SHRUB_BRAMBLE) {
+        /* Dense two-tier thicket with 3-way fractal branching + foliage crown */
+        for (int k = 0; k < 7; k++) {
+            float yaw = sh->yaw + (float)k * (6.2831853f / 7.0f);
+            draw_shrub_branch(ren, cam, vp, stem_low, yaw, 0.55f, len * 0.95f,
+                              2, 2, 3, 0.65f, 0.12f, 145);
+        }
+        for (int k = 0; k < 5; k++) {
+            float yaw = sh->yaw + 0.35f + (float)k * (6.2831853f / 5.0f);
+            draw_shrub_branch(ren, cam, vp, stem_mid, yaw, 0.98f, len * 0.78f,
+                              2, 2, 3, 0.60f, 0.16f, 165);
+        }
+    } else if (sh->type == SHRUB_FERN) {
+        /* 8 lower spreading fronds + 5 upper inner fronds */
+        for (int k = 0; k < 8; k++) {
+            float yaw = sh->yaw + (float)k * (6.2831853f / 8.0f);
+            draw_shrub_branch(ren, cam, vp, stem_low, yaw, 0.68f, len * 1.05f,
+                              3, 3, 2, 0.45f, -0.18f, 155);
+        }
+        for (int k = 0; k < 5; k++) {
+            float yaw = sh->yaw + 0.3f + (float)k * (6.2831853f / 5.0f);
+            draw_shrub_branch(ren, cam, vp, stem_mid, yaw, 1.02f, len * 0.78f,
+                              2, 2, 3, 0.48f, -0.10f, 175);
+        }
+    } else { /* SHRUB_SAGE */
+        /* Multi-tiered woody sagebrush with dense 3-way twiggy crown */
+        for (int k = 0; k < 6; k++) {
+            float yaw = sh->yaw + (float)k * (6.2831853f / 6.0f) + 0.2f;
+            draw_shrub_branch(ren, cam, vp, stem_low, yaw, 0.78f, len * 0.95f,
+                              2, 2, 3, 0.58f, 0.08f, 140);
+        }
+        for (int k = 0; k < 4; k++) {
+            float yaw = sh->yaw + 0.5f + (float)k * (6.2831853f / 4.0f);
+            draw_shrub_branch(ren, cam, vp, stem_mid, yaw, 1.12f, len * 0.75f,
+                              2, 2, 3, 0.55f, 0.05f, 160);
+        }
+    }
+}
+
 void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec) {
     /* 1. Horizon line & distant mountain silhouette */
     int hy = (int)(vp->horizon_y + cam->pitch_offset);
@@ -1222,6 +1331,13 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         const Tree *t = &w->trees[i];
         if (dist_sq(t->x, t->z, cam->x, cam->z) > 260.0f * 260.0f) continue;
         draw_tree(ren, t, cam, vp);
+    }
+
+    /* 6b. Fractal Shrubs */
+    for (int i = 0; i < w->num_shrubs; i++) {
+        const Shrub *sh = &w->shrubs[i];
+        if (dist_sq(sh->x, sh->z, cam->x, cam->z) > 145.0f * 145.0f) continue;
+        draw_shrub(ren, sh, cam, vp);
     }
 
     /* 7. Goal / Extraction Beacon on opposite side */

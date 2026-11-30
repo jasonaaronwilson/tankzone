@@ -12,6 +12,7 @@
 #define MAX_FENCES 20
 #define MAX_FENCE_PTS 7
 #define MAX_TREES 64
+#define MAX_SHRUBS 90
 #define MOUNTAIN_SEGMENTS 48
 
 typedef enum {
@@ -27,6 +28,21 @@ typedef enum {
     TREE_CYPRESS,
     TREE_DEAD
 } TreeType;
+
+typedef enum {
+    SHRUB_BRAMBLE = 0,
+    SHRUB_FERN,
+    SHRUB_SAGE
+} ShrubType;
+
+typedef struct {
+    float x, z;
+    float base_y;
+    float height;
+    float radius;
+    float yaw;
+    ShrubType type;
+} Shrub;
 
 typedef struct {
     float x, z;
@@ -85,6 +101,9 @@ typedef struct {
 
     int num_trees;
     Tree trees[MAX_TREES];
+
+    int num_shrubs;
+    Shrub shrubs[MAX_SHRUBS];
 
     float mountain_x[MOUNTAIN_SEGMENTS];
     float mountain_z[MOUNTAIN_SEGMENTS];
