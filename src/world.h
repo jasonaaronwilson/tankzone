@@ -14,10 +14,11 @@
 #define MOUNTAIN_SEGMENTS 48
 
 typedef enum {
-    BLDG_BOX = 0,
-    BLDG_PYRAMID,
-    BLDG_STEPPED,
-    BLDG_BUNKER
+    BLDG_COTTAGE = 0,
+    BLDG_COLONIAL,
+    BLDG_MODERN,
+    BLDG_BARN,
+    BLDG_PYRAMID
 } BuildingType;
 
 typedef struct {
