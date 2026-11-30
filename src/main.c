@@ -114,6 +114,7 @@ typedef struct {
     bool running;
     bool prev_start;
     bool prev_new_board;
+    bool prev_quit;
     Uint64 prev_ticks;
     double freq;
 } AppContext;
@@ -144,8 +145,22 @@ static void main_loop_step(void *arg) {
     }
 
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
-#ifndef __EMSCRIPTEN__
-    if (keys[SDL_SCANCODE_ESCAPE]) {
+    bool quit_down = keys[SDL_SCANCODE_ESCAPE] || keys[SDL_SCANCODE_Q];
+    bool quit_pressed = quit_down && !ctx->prev_quit;
+    ctx->prev_quit = quit_down;
+#ifdef __EMSCRIPTEN__
+    if (quit_pressed) {
+        int confirmed = emscripten_run_script_int("window.confirm('Exit TANKZONE?') ? 1 : 0");
+        ctx->prev_quit = false;
+        SDL_ResetKeyboard();
+        if (confirmed) {
+            emscripten_run_script("window.location.href = 'about:blank';");
+            ctx->running = false;
+            return;
+        }
+    }
+#else
+    if (quit_pressed) {
         ctx->running = false;
     }
 #endif
