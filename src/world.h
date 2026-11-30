@@ -42,6 +42,8 @@ typedef struct {
     float height;
     float yaw;
     BuildingType type;
+    int hp;
+    int max_hp;
 } Building;
 
 typedef struct {
@@ -57,6 +59,7 @@ typedef struct {
     float px[MAX_FENCE_PTS];
     float pz[MAX_FENCE_PTS];
     float height;
+    int seg_hp[MAX_FENCE_PTS - 1];
 } Fence;
 
 typedef struct {
@@ -87,6 +90,7 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
 bool world_is_point_blocked_for_tank(const World *w, float x, float z, float radius);
 void world_resolve_tank_collision(const World *w, float *x, float *z, float radius);
 bool world_point_hits_building(const World *w, float x, float y, float z);
+bool world_damage_at_point(World *w, float x, float y, float z, bool *destroyed_out);
 bool world_has_line_of_sight(const World *w, float x0, float z0, float x1, float z1);
 
 #endif

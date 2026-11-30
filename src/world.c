@@ -109,6 +109,7 @@ static bool circle_hits_building(const Building *b, float x, float z, float radi
 static bool circle_hits_fence(const Fence *f, float x, float z, float radius) {
     float r2 = radius * radius;
     for (int i = 0; i < f->num_pts - 1; i++) {
+        if (f->seg_hp[i] <= 0) continue;
         float cx, cz;
         closest_point_on_seg(x, z, f->px[i], f->pz[i], f->px[i + 1], f->pz[i + 1], &cx, &cz);
         if (dist_sq(x, z, cx, cz) < r2) {
@@ -127,7 +128,7 @@ bool world_is_point_blocked_for_tank(const World *w, float x, float z, float rad
         if (circle_hits_lake(&w->lakes[i], x, z, radius)) return true;
     }
     for (int i = 0; i < w->num_buildings; i++) {
-        if (circle_hits_building(&w->buildings[i], x, z, radius)) return true;
+        if (w->buildings[i].hp > 0 && circle_hits_building(&w->buildings[i], x, z, radius)) return true;
     }
     for (int i = 0; i < w->num_fences; i++) {
         if (circle_hits_fence(&w->fences[i], x, z, radius)) return true;
@@ -150,6 +151,7 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
     /* Buildings (OBB push-out) */
     for (int i = 0; i < w->num_buildings; i++) {
         const Building *b = &w->buildings[i];
+        if (b->hp <= 0) continue;
         float dx = *x - b->x;
         float dz = *z - b->z;
         float c = cosf(-b->yaw);
@@ -192,6 +194,7 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
     for (int i = 0; i < w->num_fences; i++) {
         const Fence *f = &w->fences[i];
         for (int s = 0; s < f->num_pts - 1; s++) {
+            if (f->seg_hp[s] <= 0) continue;
             float cx, cz;
             closest_point_on_seg(*x, *z, f->px[s], f->pz[s], f->px[s + 1], f->pz[s + 1], &cx, &cz);
             float dx = *x - cx;
@@ -270,11 +273,44 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
 bool world_point_hits_building(const World *w, float x, float y, float z) {
     for (int i = 0; i < w->num_buildings; i++) {
         const Building *b = &w->buildings[i];
+        if (b->hp <= 0) continue;
         if (y < 0.0f || y > b->height) continue;
         if (circle_hits_building(b, x, z, 0.35f)) {
             return true;
         }
     }
+    return false;
+}
+
+bool world_damage_at_point(World *w, float x, float y, float z, bool *destroyed_out) {
+    if (destroyed_out) *destroyed_out = false;
+
+    for (int i = 0; i < w->num_buildings; i++) {
+        Building *b = &w->buildings[i];
+        if (b->hp <= 0) continue;
+        if (y < 0.0f || y > b->height) continue;
+        if (circle_hits_building(b, x, z, 0.45f)) {
+            b->hp--;
+            if (b->hp <= 0 && destroyed_out) *destroyed_out = true;
+            return true;
+        }
+    }
+
+    for (int i = 0; i < w->num_fences; i++) {
+        Fence *f = &w->fences[i];
+        if (y < 0.0f || y > f->height + 0.5f) continue;
+        for (int s = 0; s < f->num_pts - 1; s++) {
+            if (f->seg_hp[s] <= 0) continue;
+            float cx, cz;
+            closest_point_on_seg(x, z, f->px[s], f->pz[s], f->px[s + 1], f->pz[s + 1], &cx, &cz);
+            if (dist_sq(x, z, cx, cz) < 0.75f * 0.75f) {
+                f->seg_hp[s]--;
+                if (f->seg_hp[s] <= 0 && destroyed_out) *destroyed_out = true;
+                return true;
+            }
+        }
+    }
+
     return false;
 }
 
@@ -397,6 +433,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         b->hz = hz;
         b->type = (BuildingType)rng_int(0, 3);
         b->yaw = rng_float(0.0f, 3.14159265f);
+        b->max_hp = 3;
+        b->hp = 3;
         if (b->type == BLDG_COTTAGE) {
             b->height = rng_float(7.5f, 10.5f);
         } else if (b->type == BLDG_COLONIAL) {
@@ -450,6 +488,9 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
 
         if (valid) {
+            for (int s = 0; s < f.num_pts - 1; s++) {
+                f.seg_hp[s] = 2;
+            }
             w->fences[w->num_fences++] = f;
         }
     }
@@ -499,6 +540,13 @@ void world_generate(World *w, int board_num, unsigned int seed) {
 }
 
 static Vec3 bldg_pt(const Building *b, float lx, float ly, float lz) {
+    if (b->hp > 0 && b->hp < b->max_hp) {
+        float dmg = (float)(b->max_hp - b->hp);
+        float h_norm = ly / (b->height > 0.1f ? b->height : 1.0f);
+        ly *= (1.0f - 0.22f * dmg);
+        lx += h_norm * 1.6f * dmg;
+        lz -= h_norm * 1.1f * dmg;
+    }
     float c = cosf(b->yaw);
     float s = sinf(b->yaw);
     return vec3(b->x + lx * c - lz * s, ly, b->z + lx * s + lz * c);
@@ -999,34 +1047,83 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         }
     }
 
-    /* 4. Fences (posts + 2 horizontal rails) */
+    /* 4. Fences (posts + 2 horizontal rails, with damage states) */
     for (int i = 0; i < w->num_fences; i++) {
         const Fence *f = &w->fences[i];
         for (int p = 0; p < f->num_pts; p++) {
-            Vec3 bot = vec3(f->px[p], 0.0f, f->pz[p]);
-            Vec3 top = vec3(f->px[p], f->height, f->pz[p]);
-            draw_line_3d(ren, bot, top, cam, vp, 0, 220, 75, true);
+            bool left_ok = (p > 0) && (f->seg_hp[p - 1] > 0);
+            bool right_ok = (p < f->num_pts - 1) && (f->seg_hp[p] > 0);
+            if (left_ok || right_ok) {
+                Vec3 bot = vec3(f->px[p], 0.0f, f->pz[p]);
+                Vec3 top = vec3(f->px[p], f->height, f->pz[p]);
+                draw_line_3d(ren, bot, top, cam, vp, 0, 220, 75, true);
+            }
 
-            if (p < f->num_pts - 1) {
-                Vec3 top_n = vec3(f->px[p + 1], f->height, f->pz[p + 1]);
-                Vec3 mid = vec3(f->px[p], f->height * 0.5f, f->pz[p]);
-                Vec3 mid_n = vec3(f->px[p + 1], f->height * 0.5f, f->pz[p + 1]);
-                draw_line_3d(ren, top, top_n, cam, vp, 0, 210, 70, true);
-                draw_line_3d(ren, mid, mid_n, cam, vp, 0, 165, 55, true);
+            if (p < f->num_pts - 1 && f->seg_hp[p] > 0) {
+                if (f->seg_hp[p] >= 2) {
+                    Vec3 top = vec3(f->px[p], f->height, f->pz[p]);
+                    Vec3 top_n = vec3(f->px[p + 1], f->height, f->pz[p + 1]);
+                    Vec3 mid = vec3(f->px[p], f->height * 0.5f, f->pz[p]);
+                    Vec3 mid_n = vec3(f->px[p + 1], f->height * 0.5f, f->pz[p + 1]);
+                    draw_line_3d(ren, top, top_n, cam, vp, 0, 210, 70, true);
+                    draw_line_3d(ren, mid, mid_n, cam, vp, 0, 165, 55, true);
+                } else {
+                    /* Damaged fence segment: broken/sagging rails */
+                    float mx = 0.5f * (f->px[p] + f->px[p + 1]);
+                    float mz = 0.5f * (f->pz[p] + f->pz[p + 1]);
+                    draw_line_3d(ren, vec3(f->px[p], f->height * 0.85f, f->pz[p]),
+                                 vec3(mx, f->height * 0.25f, mz), cam, vp, 0, 150, 45, true);
+                    draw_line_3d(ren, vec3(mx, f->height * 0.45f, mz),
+                                 vec3(f->px[p + 1], f->height * 0.65f, f->pz[p + 1]), cam, vp, 0, 150, 45, true);
+                }
             }
         }
     }
 
-    /* 5. Houses / Buildings */
+    /* 5. Houses / Buildings (with damage cracks and destroyed rubble) */
     for (int i = 0; i < w->num_buildings; i++) {
         const Building *b = &w->buildings[i];
         if (dist_sq(b->x, b->z, cam->x, cam->z) > 280.0f * 280.0f) continue;
+
+        if (b->hp <= 0) {
+            /* Destroyed house: jagged rubble pile & fallen beams */
+            draw_wire_box(ren, b, b->hx, b->hz, 0.0f, 0.35f, cam, vp, 0, 110, 35);
+            draw_line_3d(ren, bldg_pt(b, -b->hx, 0.1f, -b->hz),
+                         bldg_pt(b, b->hx * 0.4f, 1.9f, b->hz * 0.3f), cam, vp, 0, 140, 45, true);
+            draw_line_3d(ren, bldg_pt(b, b->hx, 0.1f, -b->hz),
+                         bldg_pt(b, -b->hx * 0.3f, 1.6f, b->hz * 0.5f), cam, vp, 0, 140, 45, true);
+            draw_line_3d(ren, bldg_pt(b, -b->hx * 0.8f, 0.1f, b->hz),
+                         bldg_pt(b, b->hx * 0.2f, 2.2f, -b->hz * 0.2f), cam, vp, 0, 125, 40, true);
+            draw_line_3d(ren, bldg_pt(b, b->hx * 0.9f, 0.1f, b->hz * 0.8f),
+                         bldg_pt(b, -b->hx * 0.5f, 1.3f, -b->hz * 0.6f), cam, vp, 0, 125, 40, true);
+            continue;
+        }
 
         switch (b->type) {
         case BLDG_COTTAGE:  draw_house_cottage(ren, b, cam, vp); break;
         case BLDG_COLONIAL: draw_house_colonial(ren, b, cam, vp); break;
         case BLDG_BARN:     draw_house_barn(ren, b, cam, vp); break;
         case BLDG_AFRAME:   draw_house_aframe(ren, b, cam, vp); break;
+        }
+
+        /* Visible structural damage cracks & fallen debris when hit */
+        if (b->hp < b->max_hp) {
+            float ch = b->height * 0.65f;
+            draw_line_3d(ren, face_pt(b, FACE_FRONT, -b->hx * 0.7f, ch, 0.08f),
+                         face_pt(b, FACE_FRONT, b->hx * 0.4f, ch * 0.15f, 0.08f), cam, vp, 0, 255, 130, true);
+            draw_line_3d(ren, face_pt(b, FACE_FRONT, b->hx * 0.5f, ch * 0.85f, 0.08f),
+                         face_pt(b, FACE_FRONT, -b->hx * 0.2f, ch * 0.25f, 0.08f), cam, vp, 0, 255, 130, true);
+            draw_line_3d(ren, face_pt(b, FACE_BACK, b->hx * 0.6f, ch, 0.08f),
+                         face_pt(b, FACE_BACK, -b->hx * 0.4f, ch * 0.2f, 0.08f), cam, vp, 0, 255, 130, true);
+            draw_line_3d(ren, face_pt(b, FACE_RIGHT, -b->hz * 0.5f, ch * 0.9f, 0.08f),
+                         face_pt(b, FACE_RIGHT, b->hz * 0.4f, 0.2f, 0.08f), cam, vp, 0, 255, 130, true);
+            draw_line_3d(ren, face_pt(b, FACE_LEFT, b->hz * 0.5f, ch * 0.85f, 0.08f),
+                         face_pt(b, FACE_LEFT, -b->hz * 0.4f, 0.2f, 0.08f), cam, vp, 0, 255, 130, true);
+            /* Scattered debris at base */
+            draw_line_3d(ren, bldg_pt(b, -b->hx * 1.15f, 0.05f, b->hz * 0.9f),
+                         bldg_pt(b, -b->hx * 0.4f, 1.1f, b->hz * 1.25f), cam, vp, 0, 170, 60, true);
+            draw_line_3d(ren, bldg_pt(b, b->hx * 1.1f, 0.05f, -b->hz * 0.8f),
+                         bldg_pt(b, b->hx * 0.5f, 0.9f, -b->hz * 1.2f), cam, vp, 0, 170, 60, true);
         }
     }
 

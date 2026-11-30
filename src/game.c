@@ -9,7 +9,7 @@
 #define TANK_RADIUS 2.6f
 #define PLAYER_SPEED 26.0f
 #define PLAYER_TURN_SPEED 1.85f
-#define SHELL_SPEED 92.0f
+#define SHELL_SPEED 115.0f
 
 static float wrap_angle(float a) {
     while (a > 3.14159265f) a -= 6.28318530f;
@@ -280,7 +280,7 @@ static void update_shells(GameState *gs, float dt) {
         }
 
         /* Sub-step for accurate hit detection */
-        int steps = 3;
+        int steps = 4;
         float sub_dt = dt / (float)steps;
         for (int st = 0; st < steps && s->active; st++) {
             s->x += s->vx * sub_dt;
@@ -292,8 +292,14 @@ static void update_shells(GameState *gs, float dt) {
                 break;
             }
 
-            if (world_point_hits_building(&gs->world, s->x, s->y, s->z)) {
-                spawn_explosion(gs, s->x, s->y, s->z, 10, 14.0f);
+            bool destroyed = false;
+            if (world_damage_at_point(&gs->world, s->x, s->y, s->z, &destroyed)) {
+                if (destroyed) {
+                    spawn_explosion(gs, s->x, s->y, s->z, 38, 28.0f);
+                } else {
+                    spawn_explosion(gs, s->x, s->y, s->z, 22, 20.0f);
+                }
+                gs->audio.sfx_explode = true;
                 s->active = false;
                 break;
             }
