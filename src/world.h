@@ -11,15 +11,30 @@
 #define MAX_BUILDINGS 28
 #define MAX_FENCES 20
 #define MAX_FENCE_PTS 7
+#define MAX_TREES 64
 #define MOUNTAIN_SEGMENTS 48
 
 typedef enum {
     BLDG_COTTAGE = 0,
     BLDG_COLONIAL,
-    BLDG_MODERN,
     BLDG_BARN,
-    BLDG_PYRAMID
+    BLDG_AFRAME
 } BuildingType;
+
+typedef enum {
+    TREE_PINE = 0,
+    TREE_OAK,
+    TREE_CYPRESS,
+    TREE_DEAD
+} TreeType;
+
+typedef struct {
+    float x, z;
+    float height;
+    float radius;
+    float yaw;
+    TreeType type;
+} Tree;
 
 typedef struct {
     float x, z;
@@ -56,6 +71,9 @@ typedef struct {
 
     int num_fences;
     Fence fences[MAX_FENCES];
+
+    int num_trees;
+    Tree trees[MAX_TREES];
 
     float mountain_x[MOUNTAIN_SEGMENTS];
     float mountain_z[MOUNTAIN_SEGMENTS];

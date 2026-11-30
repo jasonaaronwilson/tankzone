@@ -132,6 +132,10 @@ bool world_is_point_blocked_for_tank(const World *w, float x, float z, float rad
     for (int i = 0; i < w->num_fences; i++) {
         if (circle_hits_fence(&w->fences[i], x, z, radius)) return true;
     }
+    for (int i = 0; i < w->num_trees; i++) {
+        float tr = w->trees[i].radius * 0.35f + radius;
+        if (dist_sq(x, z, w->trees[i].x, w->trees[i].z) < tr * tr) return true;
+    }
     return false;
 }
 
@@ -245,6 +249,22 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
             *z += ((*z - best_cz) / d) * pen;
         }
     }
+
+    /* Trees (trunk push-out) */
+    for (int i = 0; i < w->num_trees; i++) {
+        const Tree *t = &w->trees[i];
+        float trunk_r = t->radius * 0.32f;
+        float min_d = trunk_r + radius;
+        float dx = *x - t->x;
+        float dz = *z - t->z;
+        float d2 = dx * dx + dz * dz;
+        if (d2 < min_d * min_d && d2 > 1e-6f) {
+            float d = sqrtf(d2);
+            float pen = min_d - d;
+            *x += (dx / d) * pen;
+            *z += (dz / d) * pen;
+        }
+    }
 }
 
 bool world_point_hits_building(const World *w, float x, float y, float z) {
@@ -281,6 +301,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
     w->num_lakes = 0;
     w->num_buildings = 0;
     w->num_fences = 0;
+    w->num_trees = 0;
 
     rng_seed(seed);
 
@@ -374,18 +395,16 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         b->z = z;
         b->hx = hx;
         b->hz = hz;
-        b->type = (BuildingType)rng_int(0, 4);
+        b->type = (BuildingType)rng_int(0, 3);
         b->yaw = rng_float(0.0f, 3.14159265f);
         if (b->type == BLDG_COTTAGE) {
             b->height = rng_float(7.5f, 10.5f);
         } else if (b->type == BLDG_COLONIAL) {
             b->height = rng_float(11.5f, 15.5f);
-        } else if (b->type == BLDG_MODERN) {
-            b->height = rng_float(9.5f, 14.0f);
         } else if (b->type == BLDG_BARN) {
             b->height = rng_float(9.0f, 12.5f);
-        } else { /* BLDG_PYRAMID */
-            b->height = rng_float(12.0f, 20.0f);
+        } else { /* BLDG_AFRAME */
+            b->height = rng_float(9.5f, 14.0f);
         }
     }
 
@@ -432,6 +451,49 @@ void world_generate(World *w, int board_num, unsigned int seed) {
 
         if (valid) {
             w->fences[w->num_fences++] = f;
+        }
+    }
+
+    /* 4. Generate Trees (36 to 56 across 4 species) */
+    int target_trees = rng_int(36, 56);
+    for (int attempt = 0; attempt < 300 && w->num_trees < target_trees; attempt++) {
+        float tx = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
+        float tz = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
+
+        if (dist_sq(tx, tz, 0.0f, 0.0f) < 18.0f * 18.0f) continue;
+
+        bool blocked = false;
+        for (int l = 0; l < w->num_lakes && !blocked; l++) {
+            if (circle_hits_lake(&w->lakes[l], tx, tz, 3.2f)) blocked = true;
+        }
+        for (int b = 0; b < w->num_buildings && !blocked; b++) {
+            if (circle_hits_building(&w->buildings[b], tx, tz, 4.5f)) blocked = true;
+        }
+        for (int f = 0; f < w->num_fences && !blocked; f++) {
+            if (circle_hits_fence(&w->fences[f], tx, tz, 3.0f)) blocked = true;
+        }
+        for (int t = 0; t < w->num_trees && !blocked; t++) {
+            if (dist_sq(tx, tz, w->trees[t].x, w->trees[t].z) < 7.5f * 7.5f) blocked = true;
+        }
+        if (blocked) continue;
+
+        Tree *tr = &w->trees[w->num_trees++];
+        tr->x = tx;
+        tr->z = tz;
+        tr->type = (TreeType)rng_int(0, 3);
+        tr->yaw = rng_float(0.0f, 6.283185f);
+        if (tr->type == TREE_PINE) {
+            tr->height = rng_float(8.5f, 14.0f);
+            tr->radius = rng_float(2.4f, 3.6f);
+        } else if (tr->type == TREE_OAK) {
+            tr->height = rng_float(7.5f, 12.0f);
+            tr->radius = rng_float(3.0f, 4.4f);
+        } else if (tr->type == TREE_CYPRESS) {
+            tr->height = rng_float(10.0f, 15.5f);
+            tr->radius = rng_float(1.4f, 2.1f);
+        } else { /* TREE_DEAD */
+            tr->height = rng_float(6.5f, 10.5f);
+            tr->radius = rng_float(2.2f, 3.4f);
         }
     }
 }
@@ -670,62 +732,56 @@ static void draw_house_colonial(SDL_Renderer *ren, const Building *b,
     draw_window(ren, b, FACE_LEFT,   swu, y2, 0.75f, 0.85f, true, cam, vp);
 }
 
-/* Style 3: Modern Two-Tier Villa with flat parapet roofs, balcony railing & panoramic glass */
-static void draw_house_modern(SDL_Renderer *ren, const Building *b,
+/* Style 3: Alpine A-Frame Cabin with front deck railing, triangular glass & chimney */
+static void draw_house_aframe(SDL_Renderer *ren, const Building *b,
                               const Camera *cam, const Viewport *vp) {
-    float mid_h = b->height * 0.52f;
-    draw_wire_box(ren, b, b->hx, b->hz, 0.0f, mid_h, cam, vp, 0, 240, 80);
+    float deck_h = 1.1f;
+    float ex = b->hx * 1.06f;
+    float ez = b->hz * 1.02f;
 
-    /* Upper offset volume (shifted toward -z) */
-    float uhx = b->hx * 0.72f;
-    float uhz = b->hz * 0.58f;
-    float u_off_z = -b->hz * 0.25f;
-    Vec3 up[8] = {
-        bldg_pt(b, -uhx, mid_h, u_off_z - uhz), bldg_pt(b,  uhx, mid_h, u_off_z - uhz),
-        bldg_pt(b,  uhx, mid_h, u_off_z + uhz), bldg_pt(b, -uhx, mid_h, u_off_z + uhz),
-        bldg_pt(b, -uhx, b->height, u_off_z - uhz), bldg_pt(b,  uhx, b->height, u_off_z - uhz),
-        bldg_pt(b,  uhx, b->height, u_off_z + uhz), bldg_pt(b, -uhx, b->height, u_off_z + uhz)
-    };
-    for (int i = 0; i < 4; i++) {
-        int j = (i + 1) % 4;
-        draw_line_3d(ren, up[i], up[j], cam, vp, 0, 255, 95, true);
-        draw_line_3d(ren, up[i + 4], up[j + 4], cam, vp, 0, 255, 95, true);
-        draw_line_3d(ren, up[i], up[i + 4], cam, vp, 0, 255, 95, true);
-    }
+    /* Main steep A-frame roof slopes from ground to ridge */
+    Vec3 ridge_f = bldg_pt(b, 0.0f, b->height,  ez);
+    Vec3 ridge_b = bldg_pt(b, 0.0f, b->height, -ez);
+    Vec3 base_fl = bldg_pt(b, -ex, 0.0f,  ez);
+    Vec3 base_fr = bldg_pt(b,  ex, 0.0f,  ez);
+    Vec3 base_bl = bldg_pt(b, -ex, 0.0f, -ez);
+    Vec3 base_br = bldg_pt(b,  ex, 0.0f, -ez);
 
-    /* Rooftop balcony railing on front terrace */
-    float rail_h = mid_h + 1.15f;
-    Vec3 r0 = bldg_pt(b, -b->hx * 0.92f, rail_h, u_off_z + uhz);
-    Vec3 r1 = bldg_pt(b, -b->hx * 0.92f, rail_h, b->hz * 0.95f);
-    Vec3 r2 = bldg_pt(b,  b->hx * 0.92f, rail_h, b->hz * 0.95f);
-    Vec3 r3 = bldg_pt(b,  b->hx * 0.92f, rail_h, u_off_z + uhz);
-    draw_line_3d(ren, r0, r1, cam, vp, 0, 190, 75, true);
-    draw_line_3d(ren, r1, r2, cam, vp, 0, 190, 75, true);
-    draw_line_3d(ren, r2, r3, cam, vp, 0, 190, 75, true);
-    draw_line_3d(ren, bldg_pt(b, -b->hx * 0.92f, mid_h, b->hz * 0.95f), r1, cam, vp, 0, 170, 65, true);
-    draw_line_3d(ren, bldg_pt(b,  b->hx * 0.92f, mid_h, b->hz * 0.95f), r2, cam, vp, 0, 170, 65, true);
+    draw_line_3d(ren, ridge_f, ridge_b, cam, vp, 0, 255, 95, true);
+    draw_line_3d(ren, base_fl, base_bl, cam, vp, 0, 235, 80, true);
+    draw_line_3d(ren, base_fr, base_br, cam, vp, 0, 235, 80, true);
+    draw_line_3d(ren, base_fl, ridge_f, cam, vp, 0, 250, 85, true);
+    draw_line_3d(ren, base_fr, ridge_f, cam, vp, 0, 250, 85, true);
+    draw_line_3d(ren, base_bl, ridge_b, cam, vp, 0, 250, 85, true);
+    draw_line_3d(ren, base_br, ridge_b, cam, vp, 0, 250, 85, true);
 
-    /* Ground floor entrance + wide strip windows */
-    float door_h = fminf(mid_h * 0.70f, 3.3f);
-    draw_door(ren, b, FACE_FRONT, -b->hx * 0.45f, 1.8f, door_h, cam, vp);
-    draw_window(ren, b, FACE_FRONT, b->hx * 0.30f, mid_h * 0.55f, b->hx * 0.40f, mid_h * 0.28f, true, cam, vp);
-    draw_window(ren, b, FACE_BACK,  0.0f, mid_h * 0.55f, b->hx * 0.65f, mid_h * 0.25f, true, cam, vp);
-    draw_window(ren, b, FACE_RIGHT, 0.0f, mid_h * 0.55f, b->hz * 0.60f, mid_h * 0.25f, true, cam, vp);
-    draw_window(ren, b, FACE_LEFT,  0.0f, mid_h * 0.55f, b->hz * 0.60f, mid_h * 0.25f, true, cam, vp);
+    /* Horizontal loft beam & triangular upper glass on front & back */
+    float loft_y = b->height * 0.44f;
+    float loft_x = ex * (1.0f - 0.44f);
+    draw_line_3d(ren, bldg_pt(b, -loft_x, loft_y,  ez), bldg_pt(b, loft_x, loft_y,  ez), cam, vp, 0, 195, 70, true);
+    draw_line_3d(ren, bldg_pt(b, -loft_x, loft_y, -ez), bldg_pt(b, loft_x, loft_y, -ez), cam, vp, 0, 195, 70, true);
+    draw_line_3d(ren, bldg_pt(b, 0.0f, loft_y,  ez), ridge_f, cam, vp, 0, 145, 55, true);
+    draw_line_3d(ren, bldg_pt(b, 0.0f, loft_y, -ez), ridge_b, cam, vp, 0, 145, 55, true);
 
-    /* Upper panoramic window on front face */
-    float uy0 = mid_h + (b->height - mid_h) * 0.28f;
-    float uy1 = mid_h + (b->height - mid_h) * 0.78f;
-    Vec3 uw0 = bldg_pt(b, -uhx * 0.75f, uy0, u_off_z + uhz);
-    Vec3 uw1 = bldg_pt(b,  uhx * 0.75f, uy0, u_off_z + uhz);
-    Vec3 uw2 = bldg_pt(b,  uhx * 0.75f, uy1, u_off_z + uhz);
-    Vec3 uw3 = bldg_pt(b, -uhx * 0.75f, uy1, u_off_z + uhz);
-    draw_line_3d(ren, uw0, uw1, cam, vp, 0, 210, 85, true);
-    draw_line_3d(ren, uw1, uw2, cam, vp, 0, 210, 85, true);
-    draw_line_3d(ren, uw2, uw3, cam, vp, 0, 210, 85, true);
-    draw_line_3d(ren, uw3, uw0, cam, vp, 0, 210, 85, true);
-    draw_line_3d(ren, bldg_pt(b, 0.0f, uy0, u_off_z + uhz),
-                 bldg_pt(b, 0.0f, uy1, u_off_z + uhz), cam, vp, 0, 145, 60, true);
+    /* Front door & flanking ground-level windows */
+    draw_door(ren, b, FACE_FRONT, 0.0f, 1.7f, fminf(loft_y * 0.78f, 3.3f), cam, vp);
+    draw_window(ren, b, FACE_FRONT, -loft_x * 0.65f, loft_y * 0.46f, 0.65f, 0.7f, true, cam, vp);
+    draw_window(ren, b, FACE_FRONT,  loft_x * 0.65f, loft_y * 0.46f, 0.65f, 0.7f, true, cam, vp);
+
+    /* Front timber deck with railing */
+    float dz = ez + 1.8f;
+    Vec3 d0 = bldg_pt(b, -ex * 0.85f, deck_h, ez);
+    Vec3 d1 = bldg_pt(b, -ex * 0.85f, deck_h, dz);
+    Vec3 d2 = bldg_pt(b,  ex * 0.85f, deck_h, dz);
+    Vec3 d3 = bldg_pt(b,  ex * 0.85f, deck_h, ez);
+    draw_line_3d(ren, d0, d1, cam, vp, 0, 180, 65, true);
+    draw_line_3d(ren, d1, d2, cam, vp, 0, 180, 65, true);
+    draw_line_3d(ren, d2, d3, cam, vp, 0, 180, 65, true);
+    draw_line_3d(ren, bldg_pt(b, -ex * 0.85f, 0.0f, dz), d1, cam, vp, 0, 160, 55, true);
+    draw_line_3d(ren, bldg_pt(b,  ex * 0.85f, 0.0f, dz), d2, cam, vp, 0, 160, 55, true);
+
+    /* Chimney */
+    draw_chimney(ren, b, ex * 0.38f, -ez * 0.35f, b->height * 0.58f, b->height + 1.3f, 0.5f, cam, vp);
 }
 
 /* Style 4: Gambrel-Roof Farmhouse / Barn with X-braced double doors & loft window */
@@ -783,25 +839,96 @@ static void draw_house_barn(SDL_Renderer *ren, const Building *b,
     draw_window(ren, b, FACE_LEFT,   swu, wall_h * 0.55f, 0.7f, 0.7f, true, cam, vp);
 }
 
-/* Style 5: Classic Battlezone Stepped Pyramid / Monolith with portal */
-static void draw_monolith_pyramid(SDL_Renderer *ren, const Building *b,
-                                  const Camera *cam, const Viewport *vp) {
-    Vec3 base[4] = {
-        bldg_pt(b, -b->hx, 0.0f, -b->hz), bldg_pt(b,  b->hx, 0.0f, -b->hz),
-        bldg_pt(b,  b->hx, 0.0f,  b->hz), bldg_pt(b, -b->hx, 0.0f,  b->hz)
-    };
-    Vec3 mid[4] = {
-        bldg_pt(b, -b->hx * 0.55f, b->height * 0.45f, -b->hz * 0.55f),
-        bldg_pt(b,  b->hx * 0.55f, b->height * 0.45f, -b->hz * 0.55f),
-        bldg_pt(b,  b->hx * 0.55f, b->height * 0.45f,  b->hz * 0.55f),
-        bldg_pt(b, -b->hx * 0.55f, b->height * 0.45f,  b->hz * 0.55f)
-    };
-    Vec3 apex = bldg_pt(b, 0.0f, b->height, 0.0f);
-    for (int k = 0; k < 4; k++) {
-        int kn = (k + 1) % 4;
-        draw_line_3d(ren, base[k], base[kn], cam, vp, 0, 255, 80, true);
-        draw_line_3d(ren, mid[k], mid[kn], cam, vp, 0, 175, 60, true);
-        draw_line_3d(ren, base[k], apex, cam, vp, 0, 255, 80, true);
+static Vec3 tree_pt(const Tree *t, float lx, float ly, float lz) {
+    float c = cosf(t->yaw);
+    float s = sinf(t->yaw);
+    return vec3(t->x + lx * c - lz * s, ly, t->z + lx * s + lz * c);
+}
+
+static void draw_tree_ring(SDL_Renderer *ren, const Tree *t, float y, float r, int sides,
+                           const Camera *cam, const Viewport *vp, Uint8 rd, Uint8 gr, Uint8 bl) {
+    for (int i = 0; i < sides; i++) {
+        float a0 = (float)i * (6.2831853f / sides);
+        float a1 = (float)(i + 1) * (6.2831853f / sides);
+        Vec3 p0 = tree_pt(t, cosf(a0) * r, y, sinf(a0) * r);
+        Vec3 p1 = tree_pt(t, cosf(a1) * r, y, sinf(a1) * r);
+        draw_line_3d(ren, p0, p1, cam, vp, rd, gr, bl, true);
+    }
+}
+
+static void draw_tree(SDL_Renderer *ren, const Tree *t, const Camera *cam, const Viewport *vp) {
+    float h = t->height;
+    float r = t->radius;
+
+    if (t->type == TREE_PINE) {
+        /* Trunk */
+        float trunk_top = h * 0.34f;
+        draw_line_3d(ren, vec3(t->x, 0.0f, t->z), vec3(t->x, trunk_top, t->z), cam, vp, 0, 155, 45, true);
+        /* 3 tiered evergreen cones */
+        for (int tier = 0; tier < 3; tier++) {
+            float y_bot = h * (0.24f + tier * 0.22f);
+            float y_top = h * (0.56f + tier * 0.22f);
+            float tr = r * (1.0f - tier * 0.26f);
+            draw_tree_ring(ren, t, y_bot, tr, 6, cam, vp, 0, 215, 65);
+            Vec3 tip = vec3(t->x, y_top, t->z);
+            for (int k = 0; k < 6; k++) {
+                float ang = (float)k * (6.2831853f / 6.0f);
+                draw_line_3d(ren, tree_pt(t, cosf(ang) * tr, y_bot, sinf(ang) * tr),
+                             tip, cam, vp, 0, 225, 70, true);
+            }
+        }
+    } else if (t->type == TREE_OAK) {
+        /* Sturdy trunk + angled main branches */
+        float fork_y = h * 0.42f;
+        draw_line_3d(ren, vec3(t->x, 0.0f, t->z), vec3(t->x, fork_y, t->z), cam, vp, 0, 150, 45, true);
+        for (int b = 0; b < 3; b++) {
+            float ang = (float)b * 2.0944f;
+            draw_line_3d(ren, vec3(t->x, fork_y * 0.85f, t->z),
+                         tree_pt(t, cosf(ang) * r * 0.55f, h * 0.65f, sinf(ang) * r * 0.55f),
+                         cam, vp, 0, 150, 45, true);
+        }
+        /* Rounded layered wireframe canopy */
+        float y_lo = h * 0.48f;
+        float y_mid = h * 0.72f;
+        float y_hi = h * 0.94f;
+        draw_tree_ring(ren, t, y_lo, r * 0.72f, 7, cam, vp, 0, 200, 65);
+        draw_tree_ring(ren, t, y_mid, r, 7, cam, vp, 0, 235, 75);
+        draw_tree_ring(ren, t, y_hi, r * 0.55f, 7, cam, vp, 0, 210, 70);
+        for (int k = 0; k < 7; k++) {
+            float ang = (float)k * (6.2831853f / 7.0f);
+            Vec3 p_lo = tree_pt(t, cosf(ang) * r * 0.72f, y_lo, sinf(ang) * r * 0.72f);
+            Vec3 p_mid = tree_pt(t, cosf(ang) * r, y_mid, sinf(ang) * r);
+            Vec3 p_hi = tree_pt(t, cosf(ang) * r * 0.55f, y_hi, sinf(ang) * r * 0.55f);
+            draw_line_3d(ren, p_lo, p_mid, cam, vp, 0, 210, 65, true);
+            draw_line_3d(ren, p_mid, p_hi, cam, vp, 0, 210, 65, true);
+            draw_line_3d(ren, p_hi, vec3(t->x, h, t->z), cam, vp, 0, 220, 70, true);
+        }
+    } else if (t->type == TREE_CYPRESS) {
+        /* Tall narrow columnar cypress */
+        float base_y = h * 0.14f;
+        float mid_y = h * 0.48f;
+        draw_line_3d(ren, vec3(t->x, 0.0f, t->z), vec3(t->x, base_y, t->z), cam, vp, 0, 150, 45, true);
+        draw_tree_ring(ren, t, base_y, r * 0.55f, 6, cam, vp, 0, 195, 65);
+        draw_tree_ring(ren, t, mid_y, r, 6, cam, vp, 0, 230, 75);
+        Vec3 tip = vec3(t->x, h, t->z);
+        for (int k = 0; k < 6; k++) {
+            float ang = (float)k * (6.2831853f / 6.0f);
+            Vec3 pb = tree_pt(t, cosf(ang) * r * 0.55f, base_y, sinf(ang) * r * 0.55f);
+            Vec3 pm = tree_pt(t, cosf(ang) * r, mid_y, sinf(ang) * r);
+            draw_line_3d(ren, pb, pm, cam, vp, 0, 210, 70, true);
+            draw_line_3d(ren, pm, tip, cam, vp, 0, 225, 75, true);
+        }
+    } else { /* TREE_DEAD */
+        /* Gnarled bare trunk with forked branches */
+        Vec3 p0 = vec3(t->x, 0.0f, t->z);
+        Vec3 p1 = tree_pt(t, r * 0.12f, h * 0.42f, 0.0f);
+        Vec3 p2 = tree_pt(t, -r * 0.08f, h * 0.72f, r * 0.08f);
+        draw_line_3d(ren, p0, p1, cam, vp, 0, 180, 55, true);
+        draw_line_3d(ren, p1, p2, cam, vp, 0, 180, 55, true);
+        draw_line_3d(ren, p2, tree_pt(t, -r * 0.35f, h, r * 0.25f), cam, vp, 0, 165, 50, true);
+        draw_line_3d(ren, p2, tree_pt(t, r * 0.45f, h * 0.94f, -r * 0.3f), cam, vp, 0, 165, 50, true);
+        draw_line_3d(ren, p1, tree_pt(t, r * 0.75f, h * 0.68f, r * 0.4f), cam, vp, 0, 165, 50, true);
+        draw_line_3d(ren, p1, tree_pt(t, -r * 0.65f, h * 0.62f, -r * 0.5f), cam, vp, 0, 165, 50, true);
     }
 }
 
@@ -890,7 +1017,7 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         }
     }
 
-    /* 5. Buildings / Houses */
+    /* 5. Houses / Buildings */
     for (int i = 0; i < w->num_buildings; i++) {
         const Building *b = &w->buildings[i];
         if (dist_sq(b->x, b->z, cam->x, cam->z) > 280.0f * 280.0f) continue;
@@ -898,9 +1025,15 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         switch (b->type) {
         case BLDG_COTTAGE:  draw_house_cottage(ren, b, cam, vp); break;
         case BLDG_COLONIAL: draw_house_colonial(ren, b, cam, vp); break;
-        case BLDG_MODERN:   draw_house_modern(ren, b, cam, vp); break;
         case BLDG_BARN:     draw_house_barn(ren, b, cam, vp); break;
-        case BLDG_PYRAMID:  draw_monolith_pyramid(ren, b, cam, vp); break;
+        case BLDG_AFRAME:   draw_house_aframe(ren, b, cam, vp); break;
         }
+    }
+
+    /* 6. Trees */
+    for (int i = 0; i < w->num_trees; i++) {
+        const Tree *t = &w->trees[i];
+        if (dist_sq(t->x, t->z, cam->x, cam->z) > 260.0f * 260.0f) continue;
+        draw_tree(ren, t, cam, vp);
     }
 }
