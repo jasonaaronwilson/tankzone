@@ -93,9 +93,15 @@ static SDL_GameController *open_first_controller(void) {
     return NULL;
 }
 
+#ifndef TANKZONE_VERSION
+#define TANKZONE_VERSION 0
+#endif
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
+
+    fprintf(stderr, "tankzone version %d\n", TANKZONE_VERSION);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());

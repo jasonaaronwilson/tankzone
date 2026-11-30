@@ -1,5 +1,6 @@
 CC = clang
-CFLAGS = -Wall -Wextra -Werror -O2 -std=c11 -MMD -MP $(shell pkg-config --cflags sdl2)
+VERSION := $(shell cat VERSION)
+CFLAGS = -Wall -Wextra -Werror -O2 -std=c11 -MMD -MP -DTANKZONE_VERSION=$(VERSION) $(shell pkg-config --cflags sdl2)
 LDFLAGS = $(shell pkg-config --libs sdl2) -lm
 
 SRCS = src/main.c src/math3d.c src/vector_font.c src/world.c src/game.c
@@ -16,6 +17,8 @@ $(TARGET): $(OBJS)
 
 src/%.o: src/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+src/main.o: VERSION
 
 -include $(DEPS)
 
