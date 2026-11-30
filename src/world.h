@@ -5,7 +5,7 @@
 #include <SDL.h>
 #include <stdbool.h>
 
-#define WORLD_HALF_SIZE 210.0f
+#define WORLD_HALF_SIZE 300.0f
 #define MAX_LAKES 8
 #define MAX_LAKE_VERTS 14
 #define MAX_BUILDINGS 28

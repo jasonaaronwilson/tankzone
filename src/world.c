@@ -364,20 +364,20 @@ void world_generate(World *w, int board_num, unsigned int seed) {
     int volcano_idx = rng_int(4, MOUNTAIN_SEGMENTS - 5);
     for (int i = 0; i < MOUNTAIN_SEGMENTS; i++) {
         float ang = (float)i * (2.0f * 3.14159265f / MOUNTAIN_SEGMENTS);
-        float rad = 390.0f + rng_float(-15.0f, 15.0f);
+        float rad = 520.0f + rng_float(-20.0f, 20.0f);
         w->mountain_x[i] = sinf(ang) * rad;
         w->mountain_z[i] = cosf(ang) * rad;
         if (i == volcano_idx) {
-            w->mountain_y[i] = 52.0f;
+            w->mountain_y[i] = 64.0f;
         } else if (i == volcano_idx - 1 || i == volcano_idx + 1) {
-            w->mountain_y[i] = 34.0f;
+            w->mountain_y[i] = 42.0f;
         } else {
-            w->mountain_y[i] = rng_float(10.0f, 34.0f);
+            w->mountain_y[i] = rng_float(14.0f, 40.0f);
         }
     }
 
-    /* 1. Generate Lakes (3 to 6) */
-    int target_lakes = rng_int(3, 6);
+    /* 1. Generate Lakes (4 to 7) */
+    int target_lakes = rng_int(4, 7);
     for (int attempt = 0; attempt < 80 && w->num_lakes < target_lakes; attempt++) {
         float cx = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
         float cz = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
@@ -416,8 +416,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         lk->bound_r = max_r;
     }
 
-    /* 2. Generate Buildings (14 to 24) */
-    int target_bldgs = rng_int(14, 24);
+    /* 2. Generate Buildings (18 to 28) */
+    int target_bldgs = rng_int(18, 28);
     for (int attempt = 0; attempt < 220 && w->num_buildings < target_bldgs; attempt++) {
         float x = rng_float(-WORLD_HALF_SIZE + 20.0f, WORLD_HALF_SIZE - 20.0f);
         float z = rng_float(-WORLD_HALF_SIZE + 20.0f, WORLD_HALF_SIZE - 20.0f);
@@ -469,8 +469,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
     }
 
-    /* 3. Generate Fences (8 to 15) */
-    int target_fences = rng_int(8, 15);
+    /* 3. Generate Fences (10 to 18) */
+    int target_fences = rng_int(10, 18);
     for (int attempt = 0; attempt < 150 && w->num_fences < target_fences; attempt++) {
         Fence f;
         f.num_pts = rng_int(3, MAX_FENCE_PTS);
@@ -519,8 +519,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
     }
 
-    /* 4. Generate Trees (36 to 56 across 4 species) */
-    int target_trees = rng_int(36, 56);
+    /* 4. Generate Trees (44 to 64 across 4 species) */
+    int target_trees = rng_int(44, 64);
     for (int attempt = 0; attempt < 300 && w->num_trees < target_trees; attempt++) {
         float tx = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
         float tz = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
@@ -1021,7 +1021,7 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
     }
 
     /* 2. Ground grid markers / arena perimeter */
-    for (float g = -WORLD_HALF_SIZE; g <= WORLD_HALF_SIZE; g += 70.0f) {
+    for (float g = -WORLD_HALF_SIZE; g <= WORLD_HALF_SIZE; g += 100.0f) {
         draw_line_3d(ren, vec3(g, 0.0f, -WORLD_HALF_SIZE), vec3(g, 0.0f, WORLD_HALF_SIZE),
                      cam, vp, 0, 42, 12, true);
         draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, 0.0f, g), vec3(WORLD_HALF_SIZE, 0.0f, g),

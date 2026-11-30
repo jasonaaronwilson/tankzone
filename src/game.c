@@ -69,20 +69,29 @@ static void spawn_enemies(GameState *gs, int wave) {
     if (count > MAX_ENEMIES) count = MAX_ENEMIES;
 
     int spawned = 0;
+    float sgx = gs->world.goal_x - gs->world.spawn_x;
+    float sgz = gs->world.goal_z - gs->world.spawn_z;
+    float sg_len = sqrtf(sgx * sgx + sgz * sgz) + 1e-4f;
+    float perp_x = -sgz / sg_len;
+    float perp_z =  sgx / sg_len;
+
     for (int attempt = 0; attempt < 500 && spawned < count; attempt++) {
-        EnemyRole role = (spawned % 2 == 0) ? ROLE_DEFENSIVE : ROLE_OFFENSIVE;
+        EnemyRole role = (spawned % 3 == 0) ? ROLE_DEFENSIVE : ROLE_OFFENSIVE;
         float ex, ez;
         if (role == ROLE_DEFENSIVE) {
             /* Guard perimeter around the Goal on the opposite side */
             float ang = frand_range(0.0f, 6.283185f);
-            float rad = frand_range(18.0f, 68.0f);
+            float rad = frand_range(22.0f, 72.0f);
             ex = gs->world.goal_x + cosf(ang) * rad;
             ez = gs->world.goal_z + sinf(ang) * rad;
             if (fabsf(ex) > WORLD_HALF_SIZE - 14.0f || fabsf(ez) > WORLD_HALF_SIZE - 14.0f) continue;
         } else {
-            /* Offensive hunters across the mid-field */
-            ex = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
-            ez = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
+            /* Offensive interceptors patrolling halfway across the battlefield */
+            float t = frand_range(0.28f, 0.72f);
+            float lat = frand_range(-110.0f, 110.0f);
+            ex = gs->world.spawn_x + sgx * t + perp_x * lat;
+            ez = gs->world.spawn_z + sgz * t + perp_z * lat;
+            if (fabsf(ex) > WORLD_HALF_SIZE - 16.0f || fabsf(ez) > WORLD_HALF_SIZE - 16.0f) continue;
         }
 
         float dx = ex - gs->px;

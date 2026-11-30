@@ -1,7 +1,7 @@
 #include "math3d.h"
 
 #define NEAR_PLANE_Z 0.6f
-#define FAR_FADE_DIST 260.0f
+#define FAR_FADE_DIST 340.0f
 
 Viewport viewport_create(int width, int height, float fov_deg) {
     Viewport vp;
