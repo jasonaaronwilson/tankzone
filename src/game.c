@@ -389,6 +389,14 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
     }
 
     if (gs->mode == STATE_GAME_OVER) {
+        if (gs->p_hit_timer > 0.0f) {
+            gs->p_hit_timer -= dt;
+            if (gs->p_hit_timer < 0.0f) gs->p_hit_timer = 0.0f;
+        }
+        if (gs->p_recoil > 0.0f) {
+            gs->p_recoil -= 24.0f * dt;
+            if (gs->p_recoil < 0.0f) gs->p_recoil = 0.0f;
+        }
         update_particles(gs, dt);
         gs->state_timer += dt;
         if (gs->state_timer > 0.8f && (in->fire || in->start_pressed)) {
