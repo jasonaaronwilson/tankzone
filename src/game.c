@@ -264,6 +264,7 @@ static void update_enemies(GameState *gs, float dt) {
         float move_spd = (fabsf(yaw_diff) < 1.0f) ? e->speed : e->speed * 0.45f;
         e->x += sinf(e->yaw) * move_spd * dt;
         e->z += cosf(e->yaw) * move_spd * dt;
+        e->tread_phase += move_spd * dt;
         world_resolve_tank_collision(&gs->world, &e->x, &e->z, TANK_RADIUS);
 
         /* Turret aims at player when in LOS, else aligns with hull */
@@ -555,59 +556,168 @@ static void draw_enemy_tank(const EnemyTank *e, const World *w, SDL_Renderer *re
     Uint8 b = e->is_super ? 140 : 60;
 
     float ey = world_height_at(w, e->x, e->z);
-    float hw = e->is_super ? 1.9f : 1.7f;
-    float hl = e->is_super ? 2.6f : 2.3f;
-    float hh = 1.4f;
+    float hw = e->is_super ? 1.95f : 1.78f; /* half-width */
+    float hl = e->is_super ? 2.75f : 2.50f; /* half-length */
+    float hh = 1.25f;                       /* low T-72 hull height */
 
-    /* Hull lower & upper deck */
-    Vec3 bot[4] = {
-        tank_pt(e->x, ey, e->z, e->yaw, -hw, 0.2f, -hl),
-        tank_pt(e->x, ey, e->z, e->yaw,  hw, 0.2f, -hl),
-        tank_pt(e->x, ey, e->z, e->yaw,  hw, 0.2f,  hl),
-        tank_pt(e->x, ey, e->z, e->yaw, -hw, 0.2f,  hl)
+    /* 1. T-72 Hull: lower tub, sloped glacis nose, side fenders & rear fuel drum */
+    float hull_w = hw * 0.68f;
+    Vec3 h_bot[4] = {
+        tank_pt(e->x, ey, e->z, e->yaw, -hull_w, 0.32f, -hl * 0.92f),
+        tank_pt(e->x, ey, e->z, e->yaw,  hull_w, 0.32f, -hl * 0.92f),
+        tank_pt(e->x, ey, e->z, e->yaw,  hull_w, 0.42f,  hl * 1.02f), /* lower glacis */
+        tank_pt(e->x, ey, e->z, e->yaw, -hull_w, 0.42f,  hl * 1.02f)
     };
-    Vec3 top[4] = {
-        tank_pt(e->x, ey, e->z, e->yaw, -hw * 0.78f, hh, -hl * 0.8f),
-        tank_pt(e->x, ey, e->z, e->yaw,  hw * 0.78f, hh, -hl * 0.8f),
-        tank_pt(e->x, ey, e->z, e->yaw,  hw * 0.78f, hh,  hl * 0.68f),
-        tank_pt(e->x, ey, e->z, e->yaw, -hw * 0.78f, hh,  hl * 0.68f)
-    };
-
-    for (int i = 0; i < 4; i++) {
-        int j = (i + 1) % 4;
-        draw_line_3d(ren, bot[i], bot[j], cam, vp, r, g, b, true);
-        draw_line_3d(ren, top[i], top[j], cam, vp, r, g, b, true);
-        draw_line_3d(ren, bot[i], top[i], cam, vp, r, g, b, true);
-    }
-
-    /* Turret */
-    float tw = e->is_super ? 1.15f : 1.0f;
-    float tl = e->is_super ? 1.35f : 1.2f;
-    float th = e->is_super ? 2.65f : 2.45f;
-    Vec3 tb[4] = {
-        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw, hh, -tl),
-        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw, hh, -tl),
-        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw, hh,  tl * 0.7f),
-        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw, hh,  tl * 0.7f)
-    };
-    Vec3 tt[4] = {
-        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw * 0.7f, th, -tl * 0.75f),
-        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw * 0.7f, th, -tl * 0.75f),
-        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw * 0.7f, th,  tl * 0.55f),
-        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw * 0.7f, th,  tl * 0.55f)
+    Vec3 h_top[4] = {
+        tank_pt(e->x, ey, e->z, e->yaw, -hull_w, hh, -hl * 0.92f),
+        tank_pt(e->x, ey, e->z, e->yaw,  hull_w, hh, -hl * 0.92f),
+        tank_pt(e->x, ey, e->z, e->yaw,  hull_w, hh * 0.86f, hl * 0.62f), /* sloped glacis top */
+        tank_pt(e->x, ey, e->z, e->yaw, -hull_w, hh * 0.86f, hl * 0.62f)
     };
     for (int i = 0; i < 4; i++) {
         int j = (i + 1) % 4;
-        draw_line_3d(ren, tb[i], tb[j], cam, vp, r, g, b, true);
-        draw_line_3d(ren, tt[i], tt[j], cam, vp, r, g, b, true);
-        draw_line_3d(ren, tb[i], tt[i], cam, vp, r, g, b, true);
+        draw_line_3d(ren, h_bot[i], h_bot[j], cam, vp, r, g, b, true);
+        draw_line_3d(ren, h_top[i], h_top[j], cam, vp, r, g, b, true);
+        draw_line_3d(ren, h_bot[i], h_top[i], cam, vp, r, g, b, true);
     }
 
-    /* Cannon barrel */
-    float barrel_y = (hh + th) * 0.52f;
-    Vec3 b_base = tank_pt(e->x, ey, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f);
-    Vec3 b_tip  = tank_pt(e->x, ey, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f + 2.4f);
-    draw_line_3d(ren, b_base, b_tip, cam, vp, 0, 255, 110, true);
+    /* Rear external fuel drum (signature T-72 detail) */
+    Vec3 drum_l = tank_pt(e->x, ey, e->z, e->yaw, -hull_w * 0.72f, hh + 0.25f, -hl * 0.96f);
+    Vec3 drum_r = tank_pt(e->x, ey, e->z, e->yaw,  hull_w * 0.72f, hh + 0.25f, -hl * 0.96f);
+    draw_line_3d(ren, drum_l, drum_r, cam, vp, 0, 175, 55, true);
+    draw_line_3d(ren, tank_pt(e->x, ey, e->z, e->yaw, -hull_w * 0.72f, hh, -hl * 0.92f), drum_l, cam, vp, 0, 165, 50, true);
+    draw_line_3d(ren, tank_pt(e->x, ey, e->z, e->yaw,  hull_w * 0.72f, hh, -hl * 0.92f), drum_r, cam, vp, 0, 165, 50, true);
+
+    /* 2. Left & Right Track Assemblies with Moving Treads & 6 Road Wheels */
+    float trk_in = hull_w + 0.04f;
+    float trk_out = hw;
+    float trk_mid = 0.5f * (trk_in + trk_out);
+    float trk_hw = 0.5f * (trk_out - trk_in);
+    float z_front = hl * 0.96f;
+    float z_back = -hl * 0.94f;
+    float z_bot_f = hl * 0.76f;
+    float z_bot_b = -hl * 0.76f;
+    float y_top = 0.92f;
+    float y_spr = 0.62f;
+    float y_bot = 0.06f;
+
+    for (int side = -1; side <= 1; side += 2) {
+        float sx_in = side * trk_in;
+        float sx_out = side * trk_out;
+        float sx_mid = side * trk_mid;
+
+        /* Outer & inner track loop profile */
+        Vec3 loop_out[6] = {
+            tank_pt(e->x, ey, e->z, e->yaw, sx_out, y_bot, z_bot_b),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_out, y_bot, z_bot_f),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_out, y_spr, z_front),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_out, y_top, z_front * 0.88f),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_out, y_top, z_back * 0.88f),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_out, y_spr, z_back)
+        };
+        Vec3 loop_in[6] = {
+            tank_pt(e->x, ey, e->z, e->yaw, sx_in, y_bot, z_bot_b),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_in, y_bot, z_bot_f),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_in, y_spr, z_front),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_in, y_top, z_front * 0.88f),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_in, y_top, z_back * 0.88f),
+            tank_pt(e->x, ey, e->z, e->yaw, sx_in, y_spr, z_back)
+        };
+        for (int k = 0; k < 6; k++) {
+            int kn = (k + 1) % 6;
+            draw_line_3d(ren, loop_out[k], loop_out[kn], cam, vp, 0, 215, 65, true);
+            draw_line_3d(ren, loop_in[k], loop_in[kn], cam, vp, 0, 150, 45, true);
+            draw_line_3d(ren, loop_out[k], loop_in[k], cam, vp, 0, 175, 55, true);
+        }
+
+        /* 6 Road wheels with rotating spokes */
+        float wheel_r = 0.28f;
+        float wheel_y = y_bot + wheel_r + 0.04f;
+        float wheel_rot = e->tread_phase * 2.2f;
+        for (int w_idx = 0; w_idx < 6; w_idx++) {
+            float wz = z_bot_b + (z_bot_f - z_bot_b) * ((float)w_idx / 5.0f);
+            for (int seg = 0; seg < 6; seg++) {
+                float a0 = wheel_rot + (float)seg * (6.2831853f / 6.0f);
+                float a1 = wheel_rot + (float)(seg + 1) * (6.2831853f / 6.0f);
+                Vec3 wp0 = tank_pt(e->x, ey, e->z, e->yaw, sx_out + side * 0.02f,
+                                   wheel_y + sinf(a0) * wheel_r, wz + cosf(a0) * wheel_r);
+                Vec3 wp1 = tank_pt(e->x, ey, e->z, e->yaw, sx_out + side * 0.02f,
+                                   wheel_y + sinf(a1) * wheel_r, wz + cosf(a1) * wheel_r);
+                draw_line_3d(ren, wp0, wp1, cam, vp, 0, 180, 55, true);
+            }
+            /* Rotating cross-spoke */
+            Vec3 sp0 = tank_pt(e->x, ey, e->z, e->yaw, sx_out + side * 0.02f,
+                               wheel_y + sinf(wheel_rot) * wheel_r, wz + cosf(wheel_rot) * wheel_r);
+            Vec3 sp1 = tank_pt(e->x, ey, e->z, e->yaw, sx_out + side * 0.02f,
+                               wheel_y - sinf(wheel_rot) * wheel_r, wz - cosf(wheel_rot) * wheel_r);
+            draw_line_3d(ren, sp0, sp1, cam, vp, 0, 140, 45, true);
+        }
+
+        /* Animated moving tread cleats along top and bottom track runs */
+        float cleat_spacing = 0.42f;
+        float phase_top = fmodf(e->tread_phase, cleat_spacing);
+        if (phase_top < 0.0f) phase_top += cleat_spacing;
+        for (float cz = z_back * 0.88f + phase_top; cz <= z_front * 0.88f; cz += cleat_spacing) {
+            draw_line_3d(ren,
+                         tank_pt(e->x, ey, e->z, e->yaw, sx_mid - trk_hw, y_top + 0.03f, cz),
+                         tank_pt(e->x, ey, e->z, e->yaw, sx_mid + trk_hw, y_top + 0.03f, cz),
+                         cam, vp, 0, 255, 110, true);
+        }
+        float phase_bot = fmodf(-e->tread_phase, cleat_spacing);
+        if (phase_bot < 0.0f) phase_bot += cleat_spacing;
+        for (float cz = z_bot_b + phase_bot; cz <= z_bot_f; cz += cleat_spacing) {
+            draw_line_3d(ren,
+                         tank_pt(e->x, ey, e->z, e->yaw, sx_mid - trk_hw, y_bot, cz),
+                         tank_pt(e->x, ey, e->z, e->yaw, sx_mid + trk_hw, y_bot, cz),
+                         cam, vp, 0, 220, 85, true);
+        }
+    }
+
+    /* 3. T-72 Cast Dome Turret (8-sided sloped "frying pan" turret) */
+    float tw = e->is_super ? 1.28f : 1.15f;
+    float tl = e->is_super ? 1.48f : 1.32f;
+    float th = e->is_super ? 2.42f : 2.25f;
+    Vec3 tb[8], tt[8];
+    for (int k = 0; k < 8; k++) {
+        float ang = (float)k * (6.2831853f / 8.0f) + 0.3927f;
+        float sx = sinf(ang);
+        float cz = cosf(ang);
+        tb[k] = tank_pt(e->x, ey, e->z, e->turret_yaw, sx * tw, hh, cz * tl);
+        tt[k] = tank_pt(e->x, ey, e->z, e->turret_yaw, sx * tw * 0.62f, th, cz * tl * 0.60f);
+    }
+    for (int k = 0; k < 8; k++) {
+        int kn = (k + 1) % 8;
+        draw_line_3d(ren, tb[k], tb[kn], cam, vp, r, g, b, true);
+        draw_line_3d(ren, tt[k], tt[kn], cam, vp, r, g, b, true);
+        draw_line_3d(ren, tb[k], tt[k], cam, vp, r, g, b, true);
+    }
+
+    /* Commander's cupola & Luna IR searchlight on turret */
+    Vec3 cup_b = tank_pt(e->x, ey, e->z, e->turret_yaw, -0.32f, th, -0.15f);
+    Vec3 cup_t = tank_pt(e->x, ey, e->z, e->turret_yaw, -0.32f, th + 0.30f, -0.15f);
+    draw_line_3d(ren, cup_b, cup_t, cam, vp, 0, 220, 80, true);
+    draw_line_3d(ren, cup_t, tank_pt(e->x, ey, e->z, e->turret_yaw, -0.05f, th + 0.30f, -0.15f),
+                 cam, vp, 0, 220, 80, true);
+
+    /* 4. 125mm Smoothbore Cannon Barrel with Bore Evacuator */
+    float barrel_y = (hh + th) * 0.50f;
+    float b_start = tl * 0.72f;
+    float b_end = b_start + 3.0f;
+    float evac_z0 = b_start + 1.15f;
+    float evac_z1 = b_start + 1.70f;
+    Vec3 b_base = tank_pt(e->x, ey, e->z, e->turret_yaw, 0.0f, barrel_y, b_start);
+    Vec3 b_tip  = tank_pt(e->x, ey, e->z, e->turret_yaw, 0.0f, barrel_y, b_end);
+    draw_line_3d(ren, b_base, b_tip, cam, vp, 0, 255, 130, true);
+
+    /* Bore evacuator bulge */
+    Vec3 ev_f0 = tank_pt(e->x, ey, e->z, e->turret_yaw, -0.14f, barrel_y + 0.10f, evac_z0);
+    Vec3 ev_f1 = tank_pt(e->x, ey, e->z, e->turret_yaw,  0.14f, barrel_y + 0.10f, evac_z0);
+    Vec3 ev_b0 = tank_pt(e->x, ey, e->z, e->turret_yaw, -0.14f, barrel_y + 0.10f, evac_z1);
+    Vec3 ev_b1 = tank_pt(e->x, ey, e->z, e->turret_yaw,  0.14f, barrel_y + 0.10f, evac_z1);
+    draw_line_3d(ren, ev_f0, ev_f1, cam, vp, 0, 255, 130, true);
+    draw_line_3d(ren, ev_b0, ev_b1, cam, vp, 0, 255, 130, true);
+    draw_line_3d(ren, ev_f0, ev_b0, cam, vp, 0, 255, 130, true);
+    draw_line_3d(ren, ev_f1, ev_b1, cam, vp, 0, 255, 130, true);
 }
 
 static void draw_circle(SDL_Renderer *ren, int cx, int cy, int rad, int segs) {

@@ -44,6 +44,7 @@ typedef struct {
     float ai_timer;
     float desired_yaw;
     float speed;
+    float tread_phase;
 } EnemyTank;
 
 typedef struct {
