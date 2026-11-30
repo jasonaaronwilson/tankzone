@@ -1,0 +1,586 @@
+#include "world.h"
+#include <math.h>
+#include <stddef.h>
+
+static unsigned int rng_state = 1;
+
+static void rng_seed(unsigned int s) {
+    rng_state = s ? s : 0x12345678u;
+}
+
+static unsigned int rng_next(void) {
+    unsigned int x = rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rng_state = x;
+    return x;
+}
+
+static float rng_float(float lo, float hi) {
+    float t = (float)(rng_next() & 0x00FFFFFFu) / (float)0x01000000u;
+    return lo + t * (hi - lo);
+}
+
+static int rng_int(int lo, int hi) {
+    if (hi <= lo) return lo;
+    return lo + (int)(rng_next() % (unsigned int)(hi - lo + 1));
+}
+
+static float dist_sq(float x0, float z0, float x1, float z1) {
+    float dx = x1 - x0;
+    float dz = z1 - z0;
+    return dx * dx + dz * dz;
+}
+
+/* Closest point on segment (ax, az)-(bx, bz) to (px, pz) */
+static void closest_point_on_seg(float px, float pz, float ax, float az, float bx, float bz,
+                                 float *ox, float *oz) {
+    float abx = bx - ax;
+    float abz = bz - az;
+    float len2 = abx * abx + abz * abz;
+    if (len2 < 1e-6f) {
+        *ox = ax;
+        *oz = az;
+        return;
+    }
+    float t = ((px - ax) * abx + (pz - az) * abz) / len2;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    *ox = ax + abx * t;
+    *oz = az + abz * t;
+}
+
+static bool point_in_lake(const Lake *lk, float x, float z) {
+    bool inside = false;
+    int n = lk->num_verts;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float xi = lk->vx[i], zi = lk->vz[i];
+        float xj = lk->vx[j], zj = lk->vz[j];
+        bool intersect = ((zi > z) != (zj > z)) &&
+                         (x < (xj - xi) * (z - zi) / ((zj - zi) + 1e-7f) + xi);
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
+
+static bool circle_hits_lake(const Lake *lk, float x, float z, float radius) {
+    float max_r = lk->bound_r + radius;
+    if (dist_sq(x, z, lk->cx, lk->cz) > max_r * max_r) {
+        return false;
+    }
+    if (point_in_lake(lk, x, z)) {
+        return true;
+    }
+    float r2 = radius * radius;
+    int n = lk->num_verts;
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        float cx, cz;
+        closest_point_on_seg(x, z, lk->vx[i], lk->vz[i], lk->vx[j], lk->vz[j], &cx, &cz);
+        if (dist_sq(x, z, cx, cz) < r2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool circle_hits_building(const Building *b, float x, float z, float radius) {
+    float dx = x - b->x;
+    float dz = z - b->z;
+    float c = cosf(-b->yaw);
+    float s = sinf(-b->yaw);
+    float lx = dx * c - dz * s;
+    float lz = dx * s + dz * c;
+
+    float clx = lx;
+    if (clx < -b->hx) clx = -b->hx;
+    if (clx > b->hx) clx = b->hx;
+
+    float clz = lz;
+    if (clz < -b->hz) clz = -b->hz;
+    if (clz > b->hz) clz = b->hz;
+
+    float ex = lx - clx;
+    float ez = lz - clz;
+    return (ex * ex + ez * ez) < (radius * radius);
+}
+
+static bool circle_hits_fence(const Fence *f, float x, float z, float radius) {
+    float r2 = radius * radius;
+    for (int i = 0; i < f->num_pts - 1; i++) {
+        float cx, cz;
+        closest_point_on_seg(x, z, f->px[i], f->pz[i], f->px[i + 1], f->pz[i + 1], &cx, &cz);
+        if (dist_sq(x, z, cx, cz) < r2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool world_is_point_blocked_for_tank(const World *w, float x, float z, float radius) {
+    if (x < -WORLD_HALF_SIZE + radius || x > WORLD_HALF_SIZE - radius ||
+        z < -WORLD_HALF_SIZE + radius || z > WORLD_HALF_SIZE - radius) {
+        return true;
+    }
+    for (int i = 0; i < w->num_lakes; i++) {
+        if (circle_hits_lake(&w->lakes[i], x, z, radius)) return true;
+    }
+    for (int i = 0; i < w->num_buildings; i++) {
+        if (circle_hits_building(&w->buildings[i], x, z, radius)) return true;
+    }
+    for (int i = 0; i < w->num_fences; i++) {
+        if (circle_hits_fence(&w->fences[i], x, z, radius)) return true;
+    }
+    return false;
+}
+
+void world_resolve_tank_collision(const World *w, float *x, float *z, float radius) {
+    /* Arena bounds */
+    float limit = WORLD_HALF_SIZE - radius;
+    if (*x < -limit) *x = -limit;
+    if (*x > limit) *x = limit;
+    if (*z < -limit) *z = -limit;
+    if (*z > limit) *z = limit;
+
+    /* Buildings (OBB push-out) */
+    for (int i = 0; i < w->num_buildings; i++) {
+        const Building *b = &w->buildings[i];
+        float dx = *x - b->x;
+        float dz = *z - b->z;
+        float c = cosf(-b->yaw);
+        float s = sinf(-b->yaw);
+        float lx = dx * c - dz * s;
+        float lz = dx * s + dz * c;
+
+        float clx = fmaxf(-b->hx, fminf(b->hx, lx));
+        float clz = fmaxf(-b->hz, fminf(b->hz, lz));
+
+        float ex = lx - clx;
+        float ez = lz - clz;
+        float d2 = ex * ex + ez * ez;
+
+        if (d2 < radius * radius) {
+            float push_lx = 0.0f, push_lz = 0.0f;
+            if (d2 > 1e-6f) {
+                float d = sqrtf(d2);
+                float pen = radius - d;
+                push_lx = (ex / d) * pen;
+                push_lz = (ez / d) * pen;
+            } else {
+                /* Center inside box: push out along nearest face */
+                float ox = b->hx - fabsf(lx);
+                float oz = b->hz - fabsf(lz);
+                if (ox < oz) {
+                    push_lx = (lx >= 0.0f ? 1.0f : -1.0f) * (ox + radius);
+                } else {
+                    push_lz = (lz >= 0.0f ? 1.0f : -1.0f) * (oz + radius);
+                }
+            }
+            float cw = cosf(b->yaw);
+            float sw = sinf(b->yaw);
+            *x += push_lx * cw - push_lz * sw;
+            *z += push_lx * sw + push_lz * cw;
+        }
+    }
+
+    /* Fences (segment push-out) */
+    for (int i = 0; i < w->num_fences; i++) {
+        const Fence *f = &w->fences[i];
+        for (int s = 0; s < f->num_pts - 1; s++) {
+            float cx, cz;
+            closest_point_on_seg(*x, *z, f->px[s], f->pz[s], f->px[s + 1], f->pz[s + 1], &cx, &cz);
+            float dx = *x - cx;
+            float dz = *z - cz;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < radius * radius && d2 > 1e-6f) {
+                float d = sqrtf(d2);
+                float pen = radius - d;
+                *x += (dx / d) * pen;
+                *z += (dz / d) * pen;
+            }
+        }
+    }
+
+    /* Lakes (push away from shoreline) */
+    for (int i = 0; i < w->num_lakes; i++) {
+        const Lake *lk = &w->lakes[i];
+        float max_r = lk->bound_r + radius;
+        if (dist_sq(*x, *z, lk->cx, lk->cz) > max_r * max_r) continue;
+
+        bool inside = point_in_lake(lk, *x, *z);
+        float best_d2 = 1e9f;
+        float best_cx = *x, best_cz = *z;
+        int n = lk->num_verts;
+        for (int v = 0; v < n; v++) {
+            int vn = (v + 1) % n;
+            float cx, cz;
+            closest_point_on_seg(*x, *z, lk->vx[v], lk->vz[v], lk->vx[vn], lk->vz[vn], &cx, &cz);
+            float d2 = dist_sq(*x, *z, cx, cz);
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_cx = cx;
+                best_cz = cz;
+            }
+        }
+
+        if (inside) {
+            float dx = best_cx - *x;
+            float dz = best_cz - *z;
+            float d = sqrtf(dx * dx + dz * dz);
+            if (d > 1e-4f) {
+                *x = best_cx + (dx / d) * radius;
+                *z = best_cz + (dz / d) * radius;
+            } else {
+                float rx = *x - lk->cx;
+                float rz = *z - lk->cz;
+                float rd = sqrtf(rx * rx + rz * rz) + 1e-4f;
+                *x += (rx / rd) * radius;
+                *z += (rz / rd) * radius;
+            }
+        } else if (best_d2 < radius * radius && best_d2 > 1e-6f) {
+            float d = sqrtf(best_d2);
+            float pen = radius - d;
+            *x += ((*x - best_cx) / d) * pen;
+            *z += ((*z - best_cz) / d) * pen;
+        }
+    }
+}
+
+bool world_point_hits_building(const World *w, float x, float y, float z) {
+    for (int i = 0; i < w->num_buildings; i++) {
+        const Building *b = &w->buildings[i];
+        if (y < 0.0f || y > b->height) continue;
+        if (circle_hits_building(b, x, z, 0.35f)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool world_has_line_of_sight(const World *w, float x0, float z0, float x1, float z1) {
+    float dx = x1 - x0;
+    float dz = z1 - z0;
+    float dist = sqrtf(dx * dx + dz * dz);
+    int steps = (int)(dist / 3.0f);
+    if (steps < 2) steps = 2;
+    for (int s = 1; s < steps; s++) {
+        float t = (float)s / (float)steps;
+        float px = x0 + dx * t;
+        float pz = z0 + dz * t;
+        if (world_point_hits_building(w, px, 2.0f, pz)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void world_generate(World *w, int board_num, unsigned int seed) {
+    w->seed = seed;
+    w->board_num = board_num;
+    w->num_lakes = 0;
+    w->num_buildings = 0;
+    w->num_fences = 0;
+
+    rng_seed(seed);
+
+    /* Generate distant mountain ring */
+    int volcano_idx = rng_int(4, MOUNTAIN_SEGMENTS - 5);
+    for (int i = 0; i < MOUNTAIN_SEGMENTS; i++) {
+        float ang = (float)i * (2.0f * 3.14159265f / MOUNTAIN_SEGMENTS);
+        float rad = 390.0f + rng_float(-15.0f, 15.0f);
+        w->mountain_x[i] = sinf(ang) * rad;
+        w->mountain_z[i] = cosf(ang) * rad;
+        if (i == volcano_idx) {
+            w->mountain_y[i] = 52.0f;
+        } else if (i == volcano_idx - 1 || i == volcano_idx + 1) {
+            w->mountain_y[i] = 34.0f;
+        } else {
+            w->mountain_y[i] = rng_float(10.0f, 34.0f);
+        }
+    }
+
+    /* 1. Generate Lakes (3 to 6) */
+    int target_lakes = rng_int(3, 6);
+    for (int attempt = 0; attempt < 80 && w->num_lakes < target_lakes; attempt++) {
+        float cx = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
+        float cz = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
+        float base_r = rng_float(14.0f, 28.0f);
+
+        /* Keep clear of player spawn (0, 0) */
+        if (dist_sq(cx, cz, 0.0f, 0.0f) < (base_r + 28.0f) * (base_r + 28.0f)) continue;
+
+        /* Keep clear of other lakes */
+        bool overlap = false;
+        for (int i = 0; i < w->num_lakes; i++) {
+            float min_d = base_r + w->lakes[i].bound_r + 18.0f;
+            if (dist_sq(cx, cz, w->lakes[i].cx, w->lakes[i].cz) < min_d * min_d) {
+                overlap = true;
+                break;
+            }
+        }
+        if (overlap) continue;
+
+        Lake *lk = &w->lakes[w->num_lakes++];
+        lk->cx = cx;
+        lk->cz = cz;
+        lk->num_verts = rng_int(10, MAX_LAKE_VERTS);
+        float max_r = 0.0f;
+        float phase = rng_float(0.0f, 6.28f);
+        for (int v = 0; v < lk->num_verts; v++) {
+            float ang = (float)v * (2.0f * 3.14159265f / lk->num_verts);
+            float wobble = 0.78f + 0.25f * sinf(ang * 2.0f + phase) + rng_float(-0.08f, 0.12f);
+            float r = base_r * wobble;
+            if (r > max_r) max_r = r;
+            lk->vx[v] = cx + cosf(ang) * r;
+            lk->vz[v] = cz + sinf(ang) * r;
+        }
+        lk->bound_r = max_r;
+    }
+
+    /* 2. Generate Buildings (14 to 24) */
+    int target_bldgs = rng_int(14, 24);
+    for (int attempt = 0; attempt < 220 && w->num_buildings < target_bldgs; attempt++) {
+        float x = rng_float(-WORLD_HALF_SIZE + 20.0f, WORLD_HALF_SIZE - 20.0f);
+        float z = rng_float(-WORLD_HALF_SIZE + 20.0f, WORLD_HALF_SIZE - 20.0f);
+        float hx = rng_float(4.0f, 9.5f);
+        float hz = rng_float(4.0f, 9.5f);
+        float r_bound = sqrtf(hx * hx + hz * hz) + 4.0f;
+
+        if (dist_sq(x, z, 0.0f, 0.0f) < (r_bound + 24.0f) * (r_bound + 24.0f)) continue;
+
+        bool overlap = false;
+        for (int i = 0; i < w->num_lakes; i++) {
+            if (circle_hits_lake(&w->lakes[i], x, z, r_bound + 4.0f)) {
+                overlap = true;
+                break;
+            }
+        }
+        if (overlap) continue;
+
+        for (int i = 0; i < w->num_buildings; i++) {
+            float br = sqrtf(w->buildings[i].hx * w->buildings[i].hx +
+                             w->buildings[i].hz * w->buildings[i].hz);
+            float min_d = r_bound + br + 8.0f;
+            if (dist_sq(x, z, w->buildings[i].x, w->buildings[i].z) < min_d * min_d) {
+                overlap = true;
+                break;
+            }
+        }
+        if (overlap) continue;
+
+        Building *b = &w->buildings[w->num_buildings++];
+        b->x = x;
+        b->z = z;
+        b->hx = hx;
+        b->hz = hz;
+        b->type = (BuildingType)rng_int(0, 3);
+        b->yaw = rng_float(0.0f, 3.14159265f);
+        if (b->type == BLDG_PYRAMID) {
+            b->height = rng_float(11.0f, 20.0f);
+        } else if (b->type == BLDG_STEPPED) {
+            b->height = rng_float(14.0f, 24.0f);
+        } else if (b->type == BLDG_BUNKER) {
+            b->height = rng_float(6.5f, 10.5f);
+        } else {
+            b->height = rng_float(9.0f, 18.0f);
+        }
+    }
+
+    /* 3. Generate Fences (8 to 15) */
+    int target_fences = rng_int(8, 15);
+    for (int attempt = 0; attempt < 150 && w->num_fences < target_fences; attempt++) {
+        Fence f;
+        f.num_pts = rng_int(3, MAX_FENCE_PTS);
+        f.height = 2.2f;
+
+        float sx = rng_float(-WORLD_HALF_SIZE + 25.0f, WORLD_HALF_SIZE - 25.0f);
+        float sz = rng_float(-WORLD_HALF_SIZE + 25.0f, WORLD_HALF_SIZE - 25.0f);
+        float ang = rng_float(0.0f, 6.283185f);
+
+        bool valid = true;
+        for (int p = 0; p < f.num_pts; p++) {
+            f.px[p] = sx;
+            f.pz[p] = sz;
+
+            if (fabsf(sx) > WORLD_HALF_SIZE - 12.0f || fabsf(sz) > WORLD_HALF_SIZE - 12.0f ||
+                dist_sq(sx, sz, 0.0f, 0.0f) < 22.0f * 22.0f) {
+                valid = false;
+                break;
+            }
+            for (int l = 0; l < w->num_lakes; l++) {
+                if (circle_hits_lake(&w->lakes[l], sx, sz, 4.0f)) {
+                    valid = false;
+                    break;
+                }
+            }
+            for (int b = 0; b < w->num_buildings; b++) {
+                if (circle_hits_building(&w->buildings[b], sx, sz, 4.0f)) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid) break;
+
+            float seg_len = rng_float(8.0f, 14.0f);
+            ang += rng_float(-0.55f, 0.55f);
+            sx += sinf(ang) * seg_len;
+            sz += cosf(ang) * seg_len;
+        }
+
+        if (valid) {
+            w->fences[w->num_fences++] = f;
+        }
+    }
+}
+
+static Vec3 bldg_pt(const Building *b, float lx, float ly, float lz) {
+    float c = cosf(b->yaw);
+    float s = sinf(b->yaw);
+    return vec3(b->x + lx * c - lz * s, ly, b->z + lx * s + lz * c);
+}
+
+static void draw_wire_box(SDL_Renderer *ren, const Building *b,
+                          float hx, float hz, float y0, float y1,
+                          const Camera *cam, const Viewport *vp,
+                          Uint8 r, Uint8 g, Uint8 bl) {
+    Vec3 p[8] = {
+        bldg_pt(b, -hx, y0, -hz), bldg_pt(b,  hx, y0, -hz),
+        bldg_pt(b,  hx, y0,  hz), bldg_pt(b, -hx, y0,  hz),
+        bldg_pt(b, -hx, y1, -hz), bldg_pt(b,  hx, y1, -hz),
+        bldg_pt(b,  hx, y1,  hz), bldg_pt(b, -hx, y1,  hz)
+    };
+    for (int i = 0; i < 4; i++) {
+        int j = (i + 1) % 4;
+        draw_line_3d(ren, p[i], p[j], cam, vp, r, g, bl, true);
+        draw_line_3d(ren, p[i + 4], p[j + 4], cam, vp, r, g, bl, true);
+        draw_line_3d(ren, p[i], p[i + 4], cam, vp, r, g, bl, true);
+    }
+}
+
+void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec) {
+    /* 1. Horizon line & distant mountain silhouette */
+    int hy = (int)(vp->horizon_y + cam->pitch_offset);
+    SDL_SetRenderDrawColor(ren, 0, 75, 20, 255);
+    SDL_RenderDrawLine(ren, 0, hy, vp->width, hy);
+
+    for (int i = 0; i < MOUNTAIN_SEGMENTS; i++) {
+        int j = (i + 1) % MOUNTAIN_SEGMENTS;
+        Vec3 a = vec3(w->mountain_x[i], w->mountain_y[i], w->mountain_z[i]);
+        Vec3 b = vec3(w->mountain_x[j], w->mountain_y[j], w->mountain_z[j]);
+        Vec3 a0 = vec3(a.x, 0.0f, a.z);
+        draw_line_3d(ren, a, b, cam, vp, 0, 120, 35, false);
+        draw_line_3d(ren, a0, a, cam, vp, 0, 65, 20, false);
+    }
+
+    /* 2. Ground grid markers / arena perimeter */
+    for (float g = -WORLD_HALF_SIZE; g <= WORLD_HALF_SIZE; g += 70.0f) {
+        draw_line_3d(ren, vec3(g, 0.0f, -WORLD_HALF_SIZE), vec3(g, 0.0f, WORLD_HALF_SIZE),
+                     cam, vp, 0, 42, 12, true);
+        draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, 0.0f, g), vec3(WORLD_HALF_SIZE, 0.0f, g),
+                     cam, vp, 0, 42, 12, true);
+    }
+
+    /* Perimeter boundary posts */
+    for (float p = -WORLD_HALF_SIZE; p <= WORLD_HALF_SIZE; p += 30.0f) {
+        draw_line_3d(ren, vec3(p, 0.0f, -WORLD_HALF_SIZE), vec3(p, 3.5f, -WORLD_HALF_SIZE),
+                     cam, vp, 0, 170, 50, true);
+        draw_line_3d(ren, vec3(p, 0.0f, WORLD_HALF_SIZE), vec3(p, 3.5f, WORLD_HALF_SIZE),
+                     cam, vp, 0, 170, 50, true);
+        draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, 0.0f, p), vec3(-WORLD_HALF_SIZE, 3.5f, p),
+                     cam, vp, 0, 170, 50, true);
+        draw_line_3d(ren, vec3(WORLD_HALF_SIZE, 0.0f, p), vec3(WORLD_HALF_SIZE, 3.5f, p),
+                     cam, vp, 0, 170, 50, true);
+    }
+
+    /* 3. Lakes (shoreline + inner ripple ring + water shimmer dashes) */
+    for (int i = 0; i < w->num_lakes; i++) {
+        const Lake *lk = &w->lakes[i];
+        if (dist_sq(lk->cx, lk->cz, cam->x, cam->z) > 290.0f * 290.0f) continue;
+
+        float shimmer = 0.68f + 0.06f * sinf(time_sec * 2.2f + (float)i);
+        for (int v = 0; v < lk->num_verts; v++) {
+            int vn = (v + 1) % lk->num_verts;
+            Vec3 a = vec3(lk->vx[v], 0.0f, lk->vz[v]);
+            Vec3 b = vec3(lk->vx[vn], 0.0f, lk->vz[vn]);
+            draw_line_3d(ren, a, b, cam, vp, 0, 235, 110, true);
+
+            /* Inner concentric water ring */
+            Vec3 ia = vec3(lk->cx + (lk->vx[v] - lk->cx) * shimmer, 0.0f,
+                           lk->cz + (lk->vz[v] - lk->cz) * shimmer);
+            Vec3 ib = vec3(lk->cx + (lk->vx[vn] - lk->cx) * shimmer, 0.0f,
+                           lk->cz + (lk->vz[vn] - lk->cz) * shimmer);
+            draw_line_3d(ren, ia, ib, cam, vp, 0, 140, 70, true);
+        }
+
+        /* Water wave dashes inside lake */
+        for (int wv = -2; wv <= 2; wv++) {
+            float off_z = wv * (lk->bound_r * 0.22f);
+            float half_w = lk->bound_r * (0.42f - 0.08f * fabsf((float)wv));
+            float shift = sinf(time_sec * 1.8f + wv * 1.3f) * 1.5f;
+            draw_line_3d(ren,
+                         vec3(lk->cx - half_w + shift, 0.0f, lk->cz + off_z),
+                         vec3(lk->cx + half_w + shift, 0.0f, lk->cz + off_z),
+                         cam, vp, 0, 120, 60, true);
+        }
+    }
+
+    /* 4. Fences (posts + 2 horizontal rails) */
+    for (int i = 0; i < w->num_fences; i++) {
+        const Fence *f = &w->fences[i];
+        for (int p = 0; p < f->num_pts; p++) {
+            Vec3 bot = vec3(f->px[p], 0.0f, f->pz[p]);
+            Vec3 top = vec3(f->px[p], f->height, f->pz[p]);
+            draw_line_3d(ren, bot, top, cam, vp, 0, 220, 75, true);
+
+            if (p < f->num_pts - 1) {
+                Vec3 top_n = vec3(f->px[p + 1], f->height, f->pz[p + 1]);
+                Vec3 mid = vec3(f->px[p], f->height * 0.5f, f->pz[p]);
+                Vec3 mid_n = vec3(f->px[p + 1], f->height * 0.5f, f->pz[p + 1]);
+                draw_line_3d(ren, top, top_n, cam, vp, 0, 210, 70, true);
+                draw_line_3d(ren, mid, mid_n, cam, vp, 0, 165, 55, true);
+            }
+        }
+    }
+
+    /* 5. Buildings */
+    for (int i = 0; i < w->num_buildings; i++) {
+        const Building *b = &w->buildings[i];
+        if (dist_sq(b->x, b->z, cam->x, cam->z) > 280.0f * 280.0f) continue;
+
+        if (b->type == BLDG_BOX) {
+            draw_wire_box(ren, b, b->hx, b->hz, 0.0f, b->height, cam, vp, 0, 255, 80);
+            /* Roof cross */
+            draw_line_3d(ren, bldg_pt(b, -b->hx, b->height, -b->hz),
+                         bldg_pt(b, b->hx, b->height, b->hz), cam, vp, 0, 150, 50, true);
+            draw_line_3d(ren, bldg_pt(b, b->hx, b->height, -b->hz),
+                         bldg_pt(b, -b->hx, b->height, b->hz), cam, vp, 0, 150, 50, true);
+        } else if (b->type == BLDG_PYRAMID) {
+            Vec3 base[4] = {
+                bldg_pt(b, -b->hx, 0.0f, -b->hz),
+                bldg_pt(b,  b->hx, 0.0f, -b->hz),
+                bldg_pt(b,  b->hx, 0.0f,  b->hz),
+                bldg_pt(b, -b->hx, 0.0f,  b->hz)
+            };
+            Vec3 apex = bldg_pt(b, 0.0f, b->height, 0.0f);
+            for (int k = 0; k < 4; k++) {
+                draw_line_3d(ren, base[k], base[(k + 1) % 4], cam, vp, 0, 255, 80, true);
+                draw_line_3d(ren, base[k], apex, cam, vp, 0, 255, 80, true);
+            }
+        } else if (b->type == BLDG_STEPPED) {
+            float mid_h = b->height * 0.55f;
+            draw_wire_box(ren, b, b->hx, b->hz, 0.0f, mid_h, cam, vp, 0, 240, 75);
+            draw_wire_box(ren, b, b->hx * 0.55f, b->hz * 0.55f, mid_h, b->height, cam, vp, 0, 255, 90);
+        } else { /* BLDG_BUNKER */
+            float wall_h = b->height * 0.65f;
+            draw_wire_box(ren, b, b->hx, b->hz, 0.0f, wall_h, cam, vp, 0, 240, 75);
+            Vec3 r0 = bldg_pt(b, 0.0f, b->height, -b->hz);
+            Vec3 r1 = bldg_pt(b, 0.0f, b->height,  b->hz);
+            draw_line_3d(ren, r0, r1, cam, vp, 0, 255, 90, true);
+            draw_line_3d(ren, bldg_pt(b, -b->hx, wall_h, -b->hz), r0, cam, vp, 0, 240, 75, true);
+            draw_line_3d(ren, bldg_pt(b,  b->hx, wall_h, -b->hz), r0, cam, vp, 0, 240, 75, true);
+            draw_line_3d(ren, bldg_pt(b, -b->hx, wall_h,  b->hz), r1, cam, vp, 0, 240, 75, true);
+            draw_line_3d(ren, bldg_pt(b,  b->hx, wall_h,  b->hz), r1, cam, vp, 0, 240, 75, true);
+        }
+    }
+}

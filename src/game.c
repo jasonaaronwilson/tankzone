@@ -1,0 +1,779 @@
+#include "game.h"
+#include "vector_font.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define TANK_RADIUS 2.6f
+#define PLAYER_SPEED 26.0f
+#define PLAYER_TURN_SPEED 1.85f
+#define SHELL_SPEED 92.0f
+
+static float wrap_angle(float a) {
+    while (a > 3.14159265f) a -= 6.28318530f;
+    while (a < -3.14159265f) a += 6.28318530f;
+    return a;
+}
+
+static float frand_range(float lo, float hi) {
+    return lo + ((float)rand() / (float)RAND_MAX) * (hi - lo);
+}
+
+static void spawn_explosion(GameState *gs, float x, float y, float z, int count, float power) {
+    int spawned = 0;
+    for (int i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+        if (!gs->particles[i].active) {
+            Particle *p = &gs->particles[i];
+            p->active = true;
+            p->x = x;
+            p->y = y;
+            p->z = z;
+            float ang = frand_range(0.0f, 6.283185f);
+            float spd = frand_range(4.0f, power);
+            p->vx = cosf(ang) * spd;
+            p->vz = sinf(ang) * spd;
+            p->vy = frand_range(4.0f, power * 0.9f);
+            p->rx = frand_range(-2.2f, 2.2f);
+            p->ry = frand_range(-2.2f, 2.2f);
+            p->rz = frand_range(-2.2f, 2.2f);
+            p->max_life = frand_range(0.55f, 1.35f);
+            p->life = p->max_life;
+            spawned++;
+        }
+    }
+}
+
+static void spawn_shell(GameState *gs, bool from_player, float x, float y, float z, float yaw, float speed) {
+    for (int i = 0; i < MAX_SHELLS; i++) {
+        if (!gs->shells[i].active) {
+            Shell *s = &gs->shells[i];
+            s->active = true;
+            s->from_player = from_player;
+            s->x = x;
+            s->y = y;
+            s->z = z;
+            s->vx = sinf(yaw) * speed;
+            s->vy = 0.0f;
+            s->vz = cosf(yaw) * speed;
+            s->life = 3.2f;
+            return;
+        }
+    }
+}
+
+static void spawn_enemies(GameState *gs, int wave) {
+    memset(gs->enemies, 0, sizeof(gs->enemies));
+    int count = 3 + wave * 2;
+    if (count > MAX_ENEMIES) count = MAX_ENEMIES;
+
+    int spawned = 0;
+    for (int attempt = 0; attempt < 400 && spawned < count; attempt++) {
+        float ex = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
+        float ez = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
+
+        float dx = ex - gs->px;
+        float dz = ez - gs->pz;
+        if (dx * dx + dz * dz < 48.0f * 48.0f) continue;
+
+        if (world_is_point_blocked_for_tank(&gs->world, ex, ez, TANK_RADIUS + 2.5f)) continue;
+
+        bool too_close = false;
+        for (int j = 0; j < spawned; j++) {
+            float edx = ex - gs->enemies[j].x;
+            float edz = ez - gs->enemies[j].z;
+            if (edx * edx + edz * edz < 18.0f * 18.0f) {
+                too_close = true;
+                break;
+            }
+        }
+        if (too_close) continue;
+
+        EnemyTank *e = &gs->enemies[spawned++];
+        e->active = true;
+        e->is_super = (wave >= 2) && ((spawned % 3) == 0);
+        e->x = ex;
+        e->z = ez;
+        e->yaw = frand_range(-3.14159f, 3.14159f);
+        e->turret_yaw = e->yaw;
+        e->desired_yaw = e->yaw;
+        e->ai_timer = frand_range(0.5f, 2.0f);
+        e->fire_cooldown = frand_range(1.2f, 2.8f);
+        e->speed = e->is_super ? (15.0f + wave * 0.7f) : (10.5f + wave * 0.5f);
+        if (e->speed > 21.0f) e->speed = 21.0f;
+    }
+    gs->enemies_alive = spawned;
+}
+
+void game_generate_new_board(GameState *gs, int wave) {
+    gs->wave = wave;
+    gs->px = 0.0f;
+    gs->pz = 0.0f;
+    gs->pyaw = 0.0f;
+    gs->p_fire_cd = 0.0f;
+    gs->p_invuln = 2.2f;
+    gs->p_recoil = 0.0f;
+
+    memset(gs->shells, 0, sizeof(gs->shells));
+    memset(gs->particles, 0, sizeof(gs->particles));
+
+    unsigned int seed = (unsigned int)time(NULL) ^ (unsigned int)(rand() << 16) ^ (unsigned int)(wave * 7919);
+    world_generate(&gs->world, wave, seed);
+    spawn_enemies(gs, wave);
+}
+
+void game_init(GameState *gs) {
+    memset(gs, 0, sizeof(*gs));
+    srand((unsigned int)time(NULL));
+    gs->mode = STATE_TITLE;
+    gs->lives = 3;
+    gs->wave = 1;
+    game_generate_new_board(gs, 1);
+}
+
+void game_start_new(GameState *gs) {
+    gs->score = 0;
+    gs->lives = 3;
+    gs->p_hit_timer = 0.0f;
+    gs->mode = STATE_PLAYING;
+    game_generate_new_board(gs, 1);
+    gs->audio.sfx_wave = true;
+}
+
+static bool player_aimed_at_enemy(const GameState *gs) {
+    float fx = sinf(gs->pyaw);
+    float fz = cosf(gs->pyaw);
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        const EnemyTank *e = &gs->enemies[i];
+        if (!e->active) continue;
+        float dx = e->x - gs->px;
+        float dz = e->z - gs->pz;
+        float proj = dx * fx + dz * fz;
+        if (proj <= 2.0f || proj > 190.0f) continue;
+        float perp = fabsf(dx * fz - dz * fx);
+        if (perp < 2.8f && world_has_line_of_sight(&gs->world, gs->px, gs->pz, e->x, e->z)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void update_enemies(GameState *gs, float dt) {
+    int alive = 0;
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        EnemyTank *e = &gs->enemies[i];
+        if (!e->active) continue;
+        alive++;
+
+        float dx = gs->px - e->x;
+        float dz = gs->pz - e->z;
+        float dist = sqrtf(dx * dx + dz * dz);
+        float to_player_yaw = atan2f(dx, dz);
+
+        bool has_los = (dist < 165.0f) &&
+                       world_has_line_of_sight(&gs->world, e->x, e->z, gs->px, gs->pz);
+
+        e->ai_timer -= dt;
+        if (e->ai_timer <= 0.0f) {
+            e->ai_timer = frand_range(0.6f, 1.6f);
+            if (has_los && dist > 32.0f) {
+                e->desired_yaw = to_player_yaw + frand_range(-0.35f, 0.35f);
+            } else if (has_los && dist <= 32.0f) {
+                /* Circle strafe */
+                e->desired_yaw = to_player_yaw + (frand_range(0.0f, 1.0f) > 0.5f ? 1.25f : -1.25f);
+            } else {
+                e->desired_yaw = e->yaw + frand_range(-1.4f, 1.4f);
+            }
+        }
+
+        /* Obstacle avoidance lookahead */
+        float look_x = e->x + sinf(e->yaw) * 8.5f;
+        float look_z = e->z + cosf(e->yaw) * 8.5f;
+        if (world_is_point_blocked_for_tank(&gs->world, look_x, look_z, TANK_RADIUS + 0.5f)) {
+            e->desired_yaw = wrap_angle(e->yaw + 1.6f);
+            e->ai_timer = 0.8f;
+        }
+
+        /* Turn hull toward desired_yaw */
+        float yaw_diff = wrap_angle(e->desired_yaw - e->yaw);
+        float turn_rate = e->is_super ? 1.7f : 1.15f;
+        if (fabsf(yaw_diff) < turn_rate * dt) {
+            e->yaw = e->desired_yaw;
+        } else {
+            e->yaw = wrap_angle(e->yaw + (yaw_diff > 0 ? 1.0f : -1.0f) * turn_rate * dt);
+        }
+
+        /* Move forward */
+        float move_spd = (fabsf(yaw_diff) < 1.0f) ? e->speed : e->speed * 0.45f;
+        e->x += sinf(e->yaw) * move_spd * dt;
+        e->z += cosf(e->yaw) * move_spd * dt;
+        world_resolve_tank_collision(&gs->world, &e->x, &e->z, TANK_RADIUS);
+
+        /* Turret aims at player when in LOS, else aligns with hull */
+        float target_turret = has_los ? to_player_yaw : e->yaw;
+        float tdiff = wrap_angle(target_turret - e->turret_yaw);
+        float t_rate = e->is_super ? 2.1f : 1.4f;
+        if (fabsf(tdiff) < t_rate * dt) {
+            e->turret_yaw = target_turret;
+        } else {
+            e->turret_yaw = wrap_angle(e->turret_yaw + (tdiff > 0 ? 1.0f : -1.0f) * t_rate * dt);
+        }
+
+        /* Fire at player */
+        e->fire_cooldown -= dt;
+        if (has_los && dist < 145.0f && fabsf(tdiff) < 0.16f && e->fire_cooldown <= 0.0f) {
+            float muzzle_x = e->x + sinf(e->turret_yaw) * 3.4f;
+            float muzzle_z = e->z + cosf(e->turret_yaw) * 3.4f;
+            float shot_spd = e->is_super ? 78.0f : 62.0f;
+            spawn_shell(gs, false, muzzle_x, 2.3f, muzzle_z, e->turret_yaw, shot_spd);
+            e->fire_cooldown = e->is_super ? frand_range(1.5f, 2.4f) : frand_range(2.2f, 3.6f);
+        }
+
+        /* Enemy vs Player tank collision */
+        float pdx = gs->px - e->x;
+        float pdz = gs->pz - e->z;
+        float pd2 = pdx * pdx + pdz * pdz;
+        float min_sep = TANK_RADIUS * 2.0f;
+        if (pd2 < min_sep * min_sep && pd2 > 1e-4f) {
+            float pd = sqrtf(pd2);
+            float push = 0.5f * (min_sep - pd);
+            gs->px += (pdx / pd) * push;
+            gs->pz += (pdz / pd) * push;
+            e->x -= (pdx / pd) * push;
+            e->z -= (pdz / pd) * push;
+        }
+    }
+
+    /* Enemy vs Enemy separation */
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (!gs->enemies[i].active) continue;
+        for (int j = i + 1; j < MAX_ENEMIES; j++) {
+            if (!gs->enemies[j].active) continue;
+            float dx = gs->enemies[j].x - gs->enemies[i].x;
+            float dz = gs->enemies[j].z - gs->enemies[i].z;
+            float d2 = dx * dx + dz * dz;
+            float min_sep = TANK_RADIUS * 2.1f;
+            if (d2 < min_sep * min_sep && d2 > 1e-4f) {
+                float d = sqrtf(d2);
+                float push = 0.5f * (min_sep - d);
+                gs->enemies[i].x -= (dx / d) * push;
+                gs->enemies[i].z -= (dz / d) * push;
+                gs->enemies[j].x += (dx / d) * push;
+                gs->enemies[j].z += (dz / d) * push;
+            }
+        }
+    }
+
+    gs->enemies_alive = alive;
+}
+
+static void update_shells(GameState *gs, float dt) {
+    for (int i = 0; i < MAX_SHELLS; i++) {
+        Shell *s = &gs->shells[i];
+        if (!s->active) continue;
+
+        s->life -= dt;
+        if (s->life <= 0.0f) {
+            s->active = false;
+            continue;
+        }
+
+        /* Sub-step for accurate hit detection */
+        int steps = 3;
+        float sub_dt = dt / (float)steps;
+        for (int st = 0; st < steps && s->active; st++) {
+            s->x += s->vx * sub_dt;
+            s->y += s->vy * sub_dt;
+            s->z += s->vz * sub_dt;
+
+            if (fabsf(s->x) > WORLD_HALF_SIZE + 5.0f || fabsf(s->z) > WORLD_HALF_SIZE + 5.0f) {
+                s->active = false;
+                break;
+            }
+
+            if (world_point_hits_building(&gs->world, s->x, s->y, s->z)) {
+                spawn_explosion(gs, s->x, s->y, s->z, 10, 14.0f);
+                s->active = false;
+                break;
+            }
+
+            if (s->from_player) {
+                for (int e_idx = 0; e_idx < MAX_ENEMIES; e_idx++) {
+                    EnemyTank *e = &gs->enemies[e_idx];
+                    if (!e->active) continue;
+                    float dx = s->x - e->x;
+                    float dz = s->z - e->z;
+                    if (dx * dx + dz * dz < (TANK_RADIUS + 0.6f) * (TANK_RADIUS + 0.6f)) {
+                        e->active = false;
+                        s->active = false;
+                        gs->score += e->is_super ? 200 : 100;
+                        if (gs->score > gs->high_score) gs->high_score = gs->score;
+                        spawn_explosion(gs, e->x, 1.8f, e->z, 28, 24.0f);
+                        gs->audio.sfx_explode = true;
+                        break;
+                    }
+                }
+            } else {
+                float dx = s->x - gs->px;
+                float dz = s->z - gs->pz;
+                if (dx * dx + dz * dz < (TANK_RADIUS + 0.4f) * (TANK_RADIUS + 0.4f)) {
+                    s->active = false;
+                    if (gs->p_invuln <= 0.0f) {
+                        gs->lives--;
+                        gs->p_hit_timer = 1.1f;
+                        gs->p_invuln = 2.6f;
+                        gs->audio.sfx_hit = true;
+                        if (gs->lives <= 0) {
+                            gs->mode = STATE_GAME_OVER;
+                            gs->state_timer = 0.0f;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+static void update_particles(GameState *gs, float dt) {
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        Particle *p = &gs->particles[i];
+        if (!p->active) continue;
+        p->life -= dt;
+        if (p->life <= 0.0f) {
+            p->active = false;
+            continue;
+        }
+        p->vy -= 18.0f * dt;
+        p->x += p->vx * dt;
+        p->y += p->vy * dt;
+        p->z += p->vz * dt;
+        if (p->y < 0.1f) {
+            p->y = 0.1f;
+            p->vy = -p->vy * 0.45f;
+            p->vx *= 0.75f;
+            p->vz *= 0.75f;
+        }
+    }
+}
+
+void game_update(GameState *gs, const PlayerInput *in, float dt) {
+    if (dt > 0.05f) dt = 0.05f;
+    gs->total_time += dt;
+    gs->audio.sfx_shoot = false;
+    gs->audio.sfx_explode = false;
+    gs->audio.sfx_hit = false;
+    gs->audio.sfx_wave = false;
+    gs->audio.engine_throttle = 0.0f;
+
+    if (gs->mode == STATE_TITLE) {
+        gs->pyaw += 0.18f * dt;
+        if (in->fire || in->start_pressed) {
+            game_start_new(gs);
+        }
+        return;
+    }
+
+    if (gs->mode == STATE_PAUSED) {
+        if (in->start_pressed) {
+            gs->mode = STATE_PLAYING;
+        }
+        return;
+    }
+
+    if (gs->mode == STATE_GAME_OVER) {
+        update_particles(gs, dt);
+        gs->state_timer += dt;
+        if (gs->state_timer > 0.8f && (in->fire || in->start_pressed)) {
+            game_start_new(gs);
+        }
+        return;
+    }
+
+    if (gs->mode == STATE_WAVE_CLEAR) {
+        update_particles(gs, dt);
+        gs->state_timer -= dt;
+        if (gs->state_timer <= 0.0f) {
+            gs->mode = STATE_PLAYING;
+            game_generate_new_board(gs, gs->wave + 1);
+            gs->audio.sfx_wave = true;
+        }
+        return;
+    }
+
+    /* STATE_PLAYING */
+    if (in->start_pressed) {
+        gs->mode = STATE_PAUSED;
+        return;
+    }
+
+    if (in->new_board_pressed) {
+        game_generate_new_board(gs, gs->wave);
+        gs->audio.sfx_wave = true;
+        return;
+    }
+
+    if (gs->p_fire_cd > 0.0f) gs->p_fire_cd -= dt;
+    if (gs->p_invuln > 0.0f) gs->p_invuln -= dt;
+    if (gs->p_hit_timer > 0.0f) gs->p_hit_timer -= dt;
+    if (gs->p_recoil > 0.0f) {
+        gs->p_recoil -= 24.0f * dt;
+        if (gs->p_recoil < 0.0f) gs->p_recoil = 0.0f;
+    }
+
+    /* Player movement */
+    gs->pyaw = wrap_angle(gs->pyaw + in->turn * PLAYER_TURN_SPEED * dt);
+    float move_speed = in->forward * PLAYER_SPEED;
+    gs->px += sinf(gs->pyaw) * move_speed * dt;
+    gs->pz += cosf(gs->pyaw) * move_speed * dt;
+    world_resolve_tank_collision(&gs->world, &gs->px, &gs->pz, TANK_RADIUS);
+
+    gs->audio.engine_throttle = fminf(1.0f, fabsf(in->forward) + 0.5f * fabsf(in->turn));
+
+    /* Player fire */
+    if (in->fire && gs->p_fire_cd <= 0.0f) {
+        float mx = gs->px + sinf(gs->pyaw) * 3.2f;
+        float mz = gs->pz + cosf(gs->pyaw) * 3.2f;
+        spawn_shell(gs, true, mx, 2.2f, mz, gs->pyaw, SHELL_SPEED);
+        gs->p_fire_cd = 0.42f;
+        gs->p_recoil = 6.0f;
+        gs->audio.sfx_shoot = true;
+    }
+
+    update_enemies(gs, dt);
+    update_shells(gs, dt);
+    update_particles(gs, dt);
+
+    if (gs->enemies_alive == 0 && gs->mode == STATE_PLAYING) {
+        gs->mode = STATE_WAVE_CLEAR;
+        gs->state_timer = 2.4f;
+        gs->score += 500;
+        if (gs->score > gs->high_score) gs->high_score = gs->score;
+    }
+}
+
+static Vec3 tank_pt(float tx, float tz, float yaw, float lx, float ly, float lz) {
+    float c = cosf(yaw);
+    float s = sinf(yaw);
+    return vec3(tx + lx * c + lz * s, ly, tz - lx * s + lz * c);
+}
+
+static void draw_enemy_tank(const EnemyTank *e, SDL_Renderer *ren, const Camera *cam, const Viewport *vp) {
+    Uint8 r = 0;
+    Uint8 g = e->is_super ? 255 : 235;
+    Uint8 b = e->is_super ? 140 : 60;
+
+    float hw = e->is_super ? 1.9f : 1.7f;
+    float hl = e->is_super ? 2.6f : 2.3f;
+    float hh = 1.4f;
+
+    /* Hull lower & upper deck */
+    Vec3 bot[4] = {
+        tank_pt(e->x, e->z, e->yaw, -hw, 0.2f, -hl),
+        tank_pt(e->x, e->z, e->yaw,  hw, 0.2f, -hl),
+        tank_pt(e->x, e->z, e->yaw,  hw, 0.2f,  hl),
+        tank_pt(e->x, e->z, e->yaw, -hw, 0.2f,  hl)
+    };
+    Vec3 top[4] = {
+        tank_pt(e->x, e->z, e->yaw, -hw * 0.78f, hh, -hl * 0.8f),
+        tank_pt(e->x, e->z, e->yaw,  hw * 0.78f, hh, -hl * 0.8f),
+        tank_pt(e->x, e->z, e->yaw,  hw * 0.78f, hh,  hl * 0.68f),
+        tank_pt(e->x, e->z, e->yaw, -hw * 0.78f, hh,  hl * 0.68f)
+    };
+
+    for (int i = 0; i < 4; i++) {
+        int j = (i + 1) % 4;
+        draw_line_3d(ren, bot[i], bot[j], cam, vp, r, g, b, true);
+        draw_line_3d(ren, top[i], top[j], cam, vp, r, g, b, true);
+        draw_line_3d(ren, bot[i], top[i], cam, vp, r, g, b, true);
+    }
+
+    /* Turret */
+    float tw = e->is_super ? 1.15f : 1.0f;
+    float tl = e->is_super ? 1.35f : 1.2f;
+    float th = e->is_super ? 2.65f : 2.45f;
+    Vec3 tb[4] = {
+        tank_pt(e->x, e->z, e->turret_yaw, -tw, hh, -tl),
+        tank_pt(e->x, e->z, e->turret_yaw,  tw, hh, -tl),
+        tank_pt(e->x, e->z, e->turret_yaw,  tw, hh,  tl * 0.7f),
+        tank_pt(e->x, e->z, e->turret_yaw, -tw, hh,  tl * 0.7f)
+    };
+    Vec3 tt[4] = {
+        tank_pt(e->x, e->z, e->turret_yaw, -tw * 0.7f, th, -tl * 0.75f),
+        tank_pt(e->x, e->z, e->turret_yaw,  tw * 0.7f, th, -tl * 0.75f),
+        tank_pt(e->x, e->z, e->turret_yaw,  tw * 0.7f, th,  tl * 0.55f),
+        tank_pt(e->x, e->z, e->turret_yaw, -tw * 0.7f, th,  tl * 0.55f)
+    };
+    for (int i = 0; i < 4; i++) {
+        int j = (i + 1) % 4;
+        draw_line_3d(ren, tb[i], tb[j], cam, vp, r, g, b, true);
+        draw_line_3d(ren, tt[i], tt[j], cam, vp, r, g, b, true);
+        draw_line_3d(ren, tb[i], tt[i], cam, vp, r, g, b, true);
+    }
+
+    /* Cannon barrel */
+    float barrel_y = (hh + th) * 0.52f;
+    Vec3 b_base = tank_pt(e->x, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f);
+    Vec3 b_tip  = tank_pt(e->x, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f + 2.4f);
+    draw_line_3d(ren, b_base, b_tip, cam, vp, 0, 255, 110, true);
+}
+
+static void draw_circle(SDL_Renderer *ren, int cx, int cy, int rad, int segs) {
+    for (int i = 0; i < segs; i++) {
+        float a0 = (float)i * (6.2831853f / segs);
+        float a1 = (float)(i + 1) * (6.2831853f / segs);
+        SDL_RenderDrawLine(ren,
+                           cx + (int)(cosf(a0) * rad), cy + (int)(sinf(a0) * rad),
+                           cx + (int)(cosf(a1) * rad), cy + (int)(sinf(a1) * rad));
+    }
+}
+
+static void draw_mini_tank_icon(SDL_Renderer *ren, int x, int y) {
+    SDL_SetRenderDrawColor(ren, 0, 255, 80, 255);
+    SDL_RenderDrawLine(ren, x, y + 6, x + 18, y + 6);
+    SDL_RenderDrawLine(ren, x + 2, y + 2, x + 16, y + 2);
+    SDL_RenderDrawLine(ren, x, y + 6, x + 2, y + 2);
+    SDL_RenderDrawLine(ren, x + 18, y + 6, x + 16, y + 2);
+    SDL_RenderDrawLine(ren, x + 5, y + 2, x + 7, y - 2);
+    SDL_RenderDrawLine(ren, x + 7, y - 2, x + 13, y - 2);
+    SDL_RenderDrawLine(ren, x + 13, y - 2, x + 14, y + 2);
+    SDL_RenderDrawLine(ren, x + 13, y, x + 22, y);
+}
+
+static void draw_radar(const GameState *gs, SDL_Renderer *ren, const Viewport *vp) {
+    int rcx = vp->width / 2;
+    int rcy = 68;
+    int rrad = 54;
+    float radar_range = 190.0f;
+
+    /* Radar rings */
+    SDL_SetRenderDrawColor(ren, 0, 175, 55, 255);
+    draw_circle(ren, rcx, rcy, rrad, 36);
+    SDL_SetRenderDrawColor(ren, 0, 80, 25, 255);
+    draw_circle(ren, rcx, rcy, rrad / 2, 24);
+
+    /* FOV cone */
+    float half_fov = vp->fov_rad * 0.5f;
+    SDL_SetRenderDrawColor(ren, 0, 120, 40, 255);
+    SDL_RenderDrawLine(ren, rcx, rcy,
+                       rcx - (int)(sinf(half_fov) * rrad),
+                       rcy - (int)(cosf(half_fov) * rrad));
+    SDL_RenderDrawLine(ren, rcx, rcy,
+                       rcx + (int)(sinf(half_fov) * rrad),
+                       rcy - (int)(cosf(half_fov) * rrad));
+
+    /* Rotating sweep line */
+    float sweep = gs->total_time * 2.4f;
+    SDL_SetRenderDrawColor(ren, 0, 95, 30, 255);
+    SDL_RenderDrawLine(ren, rcx, rcy,
+                       rcx + (int)(sinf(sweep) * rrad),
+                       rcy - (int)(cosf(sweep) * rrad));
+
+    float c = cosf(gs->pyaw);
+    float s = sinf(gs->pyaw);
+
+    /* Faint lake blips */
+    SDL_SetRenderDrawColor(ren, 0, 110, 55, 255);
+    for (int i = 0; i < gs->world.num_lakes; i++) {
+        float dx = gs->world.lakes[i].cx - gs->px;
+        float dz = gs->world.lakes[i].cz - gs->pz;
+        float rx = dx * c - dz * s;
+        float rz = dx * s + dz * c;
+        float sx = (rx / radar_range) * rrad;
+        float sy = -(rz / radar_range) * rrad;
+        if (sx * sx + sy * sy < (float)(rrad - 4) * (rrad - 4)) {
+            int px = rcx + (int)sx;
+            int py = rcy + (int)sy;
+            SDL_RenderDrawLine(ren, px - 2, py, px + 2, py);
+        }
+    }
+
+    /* Enemy tank blips */
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        const EnemyTank *e = &gs->enemies[i];
+        if (!e->active) continue;
+        float dx = e->x - gs->px;
+        float dz = e->z - gs->pz;
+        float rx = dx * c - dz * s;
+        float rz = dx * s + dz * c;
+
+        float sx = (rx / radar_range) * rrad;
+        float sy = -(rz / radar_range) * rrad;
+        float d = sqrtf(sx * sx + sy * sy);
+        if (d > (float)(rrad - 3)) {
+            sx = (sx / d) * (rrad - 3);
+            sy = (sy / d) * (rrad - 3);
+        }
+        int bx = rcx + (int)sx;
+        int by = rcy + (int)sy;
+        SDL_SetRenderDrawColor(ren, 0, 255, e->is_super ? 160 : 80, 255);
+        SDL_RenderDrawLine(ren, bx - 2, by - 2, bx + 2, by + 2);
+        SDL_RenderDrawLine(ren, bx + 2, by - 2, bx - 2, by + 2);
+    }
+}
+
+static void draw_reticle(const GameState *gs, SDL_Renderer *ren, const Viewport *vp) {
+    int cx = vp->width / 2;
+    int cy = (int)(vp->horizon_y + gs->p_recoil);
+    bool locked = player_aimed_at_enemy(gs);
+
+    Uint8 g = locked ? 255 : 190;
+    Uint8 b = locked ? 130 : 50;
+    SDL_SetRenderDrawColor(ren, 0, g, b, 255);
+
+    int gap = locked ? 8 : 13;
+    int len = 14;
+    /* Crosshair ticks */
+    SDL_RenderDrawLine(ren, cx - gap - len, cy, cx - gap, cy);
+    SDL_RenderDrawLine(ren, cx + gap, cy, cx + gap + len, cy);
+    SDL_RenderDrawLine(ren, cx, cy - gap - len, cx, cy - gap);
+    SDL_RenderDrawLine(ren, cx, cy + gap, cx, cy + gap + len);
+
+    /* Corner brackets */
+    int br = locked ? 24 : 30;
+    int bl = 8;
+    SDL_RenderDrawLine(ren, cx - br, cy - br, cx - br + bl, cy - br);
+    SDL_RenderDrawLine(ren, cx - br, cy - br, cx - br, cy - br + bl);
+
+    SDL_RenderDrawLine(ren, cx + br, cy - br, cx + br - bl, cy - br);
+    SDL_RenderDrawLine(ren, cx + br, cy - br, cx + br, cy - br + bl);
+
+    SDL_RenderDrawLine(ren, cx - br, cy + br, cx - br + bl, cy + br);
+    SDL_RenderDrawLine(ren, cx - br, cy + br, cx - br, cy + br - bl);
+
+    SDL_RenderDrawLine(ren, cx + br, cy + br, cx + br - bl, cy + br);
+    SDL_RenderDrawLine(ren, cx + br, cy + br, cx + br, cy + br - bl);
+}
+
+static void draw_cracked_glass(SDL_Renderer *ren, const Viewport *vp) {
+    int cx = vp->width / 2;
+    int cy = vp->height / 2;
+    SDL_SetRenderDrawColor(ren, 0, 255, 110, 255);
+    static const int cracks[8][4] = {
+        {0, 0, -180, -140}, {0, 0, 210, -110}, {0, 0, -240, 90}, {0, 0, 170, 190},
+        {-90, -70, -140, -220}, {110, -55, 290, -30}, {-120, 45, -210, 200}, {90, 100, 30, 250}
+    };
+    for (int i = 0; i < 8; i++) {
+        SDL_RenderDrawLine(ren, cx + cracks[i][0], cy + cracks[i][1],
+                           cx + cracks[i][2], cy + cracks[i][3]);
+    }
+}
+
+void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, const PlayerInput *in) {
+    /* Pure black vector background */
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+
+    Camera cam;
+    cam.x = gs->px;
+    cam.y = 2.5f;
+    cam.z = gs->pz;
+    cam.yaw = gs->pyaw;
+    cam.pitch_offset = gs->p_recoil;
+
+    if (gs->p_hit_timer > 0.0f) {
+        cam.pitch_offset += sinf(gs->total_time * 55.0f) * 8.0f * gs->p_hit_timer;
+    }
+
+    /* 3D World (mountains, grid, lakes, fences, buildings) */
+    world_render(&gs->world, ren, &cam, vp, gs->total_time);
+
+    /* Enemy Tanks */
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (gs->enemies[i].active) {
+            draw_enemy_tank(&gs->enemies[i], ren, &cam, vp);
+        }
+    }
+
+    /* Shells */
+    for (int i = 0; i < MAX_SHELLS; i++) {
+        const Shell *s = &gs->shells[i];
+        if (!s->active) continue;
+        Vec3 pos = vec3(s->x, s->y, s->z);
+        Vec3 tail = vec3(s->x - s->vx * 0.045f, s->y, s->z - s->vz * 0.045f);
+        Vec3 up = vec3(s->x, s->y + 0.35f, s->z);
+        Vec3 dn = vec3(s->x, s->y - 0.35f, s->z);
+        Uint8 b = s->from_player ? 150 : 60;
+        draw_line_3d(ren, tail, pos, &cam, vp, 0, 255, b, false);
+        draw_line_3d(ren, up, dn, &cam, vp, 0, 255, b, false);
+    }
+
+    /* Wireframe Explosion Particles */
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        const Particle *p = &gs->particles[i];
+        if (!p->active) continue;
+        float fade = p->life / p->max_life;
+        Uint8 g = (Uint8)(255.0f * fade);
+        Uint8 b = (Uint8)(100.0f * fade);
+        Vec3 a = vec3(p->x - p->rx * 0.5f, p->y - p->ry * 0.5f, p->z - p->rz * 0.5f);
+        Vec3 c = vec3(p->x + p->rx * 0.5f, p->y + p->ry * 0.5f, p->z + p->rz * 0.5f);
+        draw_line_3d(ren, a, c, &cam, vp, 0, g, b, false);
+    }
+
+    /* HUD Frame & Info */
+    char buf[64];
+    snprintf(buf, sizeof(buf), "SCORE %06d", gs->score);
+    vfont_draw(ren, 22, 18, 18.0f, buf, 0, 255, 80);
+
+    snprintf(buf, sizeof(buf), "HIGH  %06d", gs->high_score);
+    vfont_draw(ren, 22, 44, 14.0f, buf, 0, 180, 60);
+
+    snprintf(buf, sizeof(buf), "BOARD %d", gs->wave);
+    vfont_draw(ren, 22, 66, 14.0f, buf, 0, 200, 70);
+
+    snprintf(buf, sizeof(buf), "ENEMIES %d", gs->enemies_alive);
+    vfont_draw(ren, 22, 88, 14.0f, buf, 0, 220, 75);
+
+    /* Top-right: Lives & Controller indicator */
+    vfont_draw(ren, vp->width - 175, 18, 14.0f, "TANKS", 0, 200, 70);
+    for (int i = 0; i < gs->lives && i < 5; i++) {
+        draw_mini_tank_icon(ren, vp->width - 175 + i * 32, 42);
+    }
+
+    if (in->controller_connected) {
+        vfont_draw(ren, vp->width - 210, 70, 12.0f, "PAD: CONNECTED", 0, 240, 90);
+    } else {
+        vfont_draw(ren, vp->width - 210, 70, 12.0f, "PAD: NONE (KB)", 0, 140, 50);
+    }
+
+    /* Radar */
+    draw_radar(gs, ren, vp);
+
+    if (gs->mode == STATE_PLAYING) {
+        draw_reticle(gs, ren, vp);
+        if (gs->p_hit_timer > 0.45f) {
+            draw_cracked_glass(ren, vp);
+        }
+        if (gs->p_invuln > 0.0f && ((int)(gs->total_time * 8.0f) % 2 == 0)) {
+            vfont_draw_centered(ren, vp->width / 2, vp->height - 42, 14.0f, "SHIELD ACTIVE", 0, 255, 120);
+        }
+    } else if (gs->mode == STATE_TITLE) {
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 70, 44.0f, "TANKZONE", 0, 255, 95);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 12, 16.0f,
+                            "RANDOMIZED VECTOR BATTLEFIELD", 0, 190, 70);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 30, 16.0f,
+                            "PAD: L-STICK DRIVE/TURN   RT OR A FIRE", 0, 210, 80);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 56, 16.0f,
+                            "KB:  WASD/ARROWS MOVE     SPACE FIRE   N NEW BOARD", 0, 170, 65);
+        if (((int)(gs->total_time * 2.5f) % 2) == 0) {
+            vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 108, 20.0f,
+                                "PRESS FIRE OR START", 0, 255, 110);
+        }
+    } else if (gs->mode == STATE_WAVE_CLEAR) {
+        snprintf(buf, sizeof(buf), "BOARD %d CLEARED!", gs->wave);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 20, 28.0f, buf, 0, 255, 100);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 24, 16.0f,
+                            "GENERATING NEXT BATTLEFIELD...", 0, 200, 75);
+    } else if (gs->mode == STATE_PAUSED) {
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 16, 30.0f, "PAUSED", 0, 255, 95);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 28, 16.0f,
+                            "PRESS START OR P TO RESUME", 0, 190, 70);
+    } else if (gs->mode == STATE_GAME_OVER) {
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 36, 36.0f, "GAME OVER", 0, 255, 95);
+        snprintf(buf, sizeof(buf), "FINAL SCORE: %d", gs->score);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 18, 20.0f, buf, 0, 220, 80);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 60, 16.0f,
+                            "PRESS FIRE OR START TO PLAY AGAIN", 0, 190, 70);
+    }
+}
