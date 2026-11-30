@@ -341,6 +341,25 @@ void world_generate(World *w, int board_num, unsigned int seed) {
 
     rng_seed(seed);
 
+    /* Choose opposite-side Spawn and Goal positions */
+    float edge = WORLD_HALF_SIZE - 26.0f;
+    int side = rng_int(0, 3);
+    float lat0 = rng_float(-80.0f, 80.0f);
+    float lat1 = rng_float(-80.0f, 80.0f);
+    if (side == 0) { /* South -> North */
+        w->spawn_x = lat0; w->spawn_z = -edge; w->spawn_yaw = 0.0f;
+        w->goal_x  = lat1; w->goal_z  =  edge;
+    } else if (side == 1) { /* North -> South */
+        w->spawn_x = lat0; w->spawn_z =  edge; w->spawn_yaw = 3.14159265f;
+        w->goal_x  = lat1; w->goal_z  = -edge;
+    } else if (side == 2) { /* West -> East */
+        w->spawn_x = -edge; w->spawn_z = lat0; w->spawn_yaw = 1.5707963f;
+        w->goal_x  =  edge; w->goal_z  = lat1;
+    } else { /* East -> West */
+        w->spawn_x =  edge; w->spawn_z = lat0; w->spawn_yaw = -1.5707963f;
+        w->goal_x  = -edge; w->goal_z  = lat1;
+    }
+
     /* Generate distant mountain ring */
     int volcano_idx = rng_int(4, MOUNTAIN_SEGMENTS - 5);
     for (int i = 0; i < MOUNTAIN_SEGMENTS; i++) {
@@ -364,8 +383,10 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         float cz = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
         float base_r = rng_float(14.0f, 28.0f);
 
-        /* Keep clear of player spawn (0, 0) */
-        if (dist_sq(cx, cz, 0.0f, 0.0f) < (base_r + 28.0f) * (base_r + 28.0f)) continue;
+        /* Keep clear of player spawn and goal */
+        float clr = (base_r + 28.0f) * (base_r + 28.0f);
+        if (dist_sq(cx, cz, w->spawn_x, w->spawn_z) < clr) continue;
+        if (dist_sq(cx, cz, w->goal_x, w->goal_z) < clr) continue;
 
         /* Keep clear of other lakes */
         bool overlap = false;
@@ -404,7 +425,9 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         float hz = rng_float(4.0f, 9.5f);
         float r_bound = sqrtf(hx * hx + hz * hz) + 4.0f;
 
-        if (dist_sq(x, z, 0.0f, 0.0f) < (r_bound + 24.0f) * (r_bound + 24.0f)) continue;
+        float clr = (r_bound + 24.0f) * (r_bound + 24.0f);
+        if (dist_sq(x, z, w->spawn_x, w->spawn_z) < clr) continue;
+        if (dist_sq(x, z, w->goal_x, w->goal_z) < clr) continue;
 
         bool overlap = false;
         for (int i = 0; i < w->num_lakes; i++) {
@@ -463,7 +486,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
             f.pz[p] = sz;
 
             if (fabsf(sx) > WORLD_HALF_SIZE - 12.0f || fabsf(sz) > WORLD_HALF_SIZE - 12.0f ||
-                dist_sq(sx, sz, 0.0f, 0.0f) < 22.0f * 22.0f) {
+                dist_sq(sx, sz, w->spawn_x, w->spawn_z) < 22.0f * 22.0f ||
+                dist_sq(sx, sz, w->goal_x, w->goal_z) < 22.0f * 22.0f) {
                 valid = false;
                 break;
             }
@@ -501,7 +525,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         float tx = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
         float tz = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
 
-        if (dist_sq(tx, tz, 0.0f, 0.0f) < 18.0f * 18.0f) continue;
+        if (dist_sq(tx, tz, w->spawn_x, w->spawn_z) < 18.0f * 18.0f) continue;
+        if (dist_sq(tx, tz, w->goal_x, w->goal_z) < 18.0f * 18.0f) continue;
 
         bool blocked = false;
         for (int l = 0; l < w->num_lakes && !blocked; l++) {
@@ -1132,5 +1157,54 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         const Tree *t = &w->trees[i];
         if (dist_sq(t->x, t->z, cam->x, cam->z) > 260.0f * 260.0f) continue;
         draw_tree(ren, t, cam, vp);
+    }
+
+    /* 7. Goal / Extraction Beacon on opposite side */
+    {
+        float gx = w->goal_x;
+        float gz = w->goal_z;
+        float pulse = 1.0f + 0.14f * sinf(time_sec * 4.5f);
+        float outer_r = 7.5f * pulse;
+        float inner_r = 4.2f;
+
+        for (int k = 0; k < 8; k++) {
+            float a0 = (float)k * (6.2831853f / 8.0f);
+            float a1 = (float)(k + 1) * (6.2831853f / 8.0f);
+            draw_line_3d(ren,
+                         vec3(gx + cosf(a0) * outer_r, 0.05f, gz + sinf(a0) * outer_r),
+                         vec3(gx + cosf(a1) * outer_r, 0.05f, gz + sinf(a1) * outer_r),
+                         cam, vp, 0, 255, 165, false);
+            draw_line_3d(ren,
+                         vec3(gx + cosf(a0) * inner_r, 0.05f, gz + sinf(a0) * inner_r),
+                         vec3(gx + cosf(a1) * inner_r, 0.05f, gz + sinf(a1) * inner_r),
+                         cam, vp, 0, 210, 120, false);
+            if (k % 2 == 0) {
+                draw_line_3d(ren,
+                             vec3(gx + cosf(a0) * outer_r, 0.0f, gz + sinf(a0) * outer_r),
+                             vec3(gx + cosf(a0) * outer_r, 6.0f, gz + sinf(a0) * outer_r),
+                             cam, vp, 0, 240, 140, false);
+            }
+        }
+
+        /* Tall sky-beam so target is visible across the battlefield */
+        draw_line_3d(ren, vec3(gx, 0.0f, gz), vec3(gx, 46.0f, gz), cam, vp, 0, 255, 180, false);
+
+        /* Rotating hovering octahedron */
+        float spin = time_sec * 1.8f;
+        float cy = 7.5f + 0.9f * sinf(time_sec * 2.8f);
+        float dr = 2.6f;
+        Vec3 top_p = vec3(gx, cy + 3.0f, gz);
+        Vec3 bot_p = vec3(gx, cy - 3.0f, gz);
+        Vec3 ring[4];
+        for (int k = 0; k < 4; k++) {
+            float ang = spin + (float)k * 1.5707963f;
+            ring[k] = vec3(gx + cosf(ang) * dr, cy, gz + sinf(ang) * dr);
+        }
+        for (int k = 0; k < 4; k++) {
+            int kn = (k + 1) % 4;
+            draw_line_3d(ren, ring[k], ring[kn], cam, vp, 0, 255, 180, false);
+            draw_line_3d(ren, ring[k], top_p, cam, vp, 0, 255, 180, false);
+            draw_line_3d(ren, ring[k], bot_p, cam, vp, 0, 255, 180, false);
+        }
     }
 }

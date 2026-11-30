@@ -28,9 +28,15 @@ typedef struct {
     char controller_name[64];
 } PlayerInput;
 
+typedef enum {
+    ROLE_OFFENSIVE = 0,
+    ROLE_DEFENSIVE
+} EnemyRole;
+
 typedef struct {
     bool active;
     bool is_super;
+    EnemyRole role;
     float x, z;
     float yaw;
     float turret_yaw;

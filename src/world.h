@@ -66,6 +66,9 @@ typedef struct {
     unsigned int seed;
     int board_num;
 
+    float spawn_x, spawn_z, spawn_yaw;
+    float goal_x, goal_z;
+
     int num_lakes;
     Lake lakes[MAX_LAKES];
 

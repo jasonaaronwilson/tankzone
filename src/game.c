@@ -65,13 +65,25 @@ static void spawn_shell(GameState *gs, bool from_player, float x, float y, float
 
 static void spawn_enemies(GameState *gs, int wave) {
     memset(gs->enemies, 0, sizeof(gs->enemies));
-    int count = 3 + wave * 2;
+    int count = 4 + wave * 2;
     if (count > MAX_ENEMIES) count = MAX_ENEMIES;
 
     int spawned = 0;
-    for (int attempt = 0; attempt < 400 && spawned < count; attempt++) {
-        float ex = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
-        float ez = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
+    for (int attempt = 0; attempt < 500 && spawned < count; attempt++) {
+        EnemyRole role = (spawned % 2 == 0) ? ROLE_DEFENSIVE : ROLE_OFFENSIVE;
+        float ex, ez;
+        if (role == ROLE_DEFENSIVE) {
+            /* Guard perimeter around the Goal on the opposite side */
+            float ang = frand_range(0.0f, 6.283185f);
+            float rad = frand_range(18.0f, 68.0f);
+            ex = gs->world.goal_x + cosf(ang) * rad;
+            ez = gs->world.goal_z + sinf(ang) * rad;
+            if (fabsf(ex) > WORLD_HALF_SIZE - 14.0f || fabsf(ez) > WORLD_HALF_SIZE - 14.0f) continue;
+        } else {
+            /* Offensive hunters across the mid-field */
+            ex = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
+            ez = frand_range(-WORLD_HALF_SIZE + 18.0f, WORLD_HALF_SIZE - 18.0f);
+        }
 
         float dx = ex - gs->px;
         float dz = ez - gs->pz;
@@ -92,6 +104,7 @@ static void spawn_enemies(GameState *gs, int wave) {
 
         EnemyTank *e = &gs->enemies[spawned++];
         e->active = true;
+        e->role = role;
         e->is_super = (wave >= 2) && ((spawned % 3) == 0);
         e->x = ex;
         e->z = ez;
@@ -108,9 +121,6 @@ static void spawn_enemies(GameState *gs, int wave) {
 
 void game_generate_new_board(GameState *gs, int wave) {
     gs->wave = wave;
-    gs->px = 0.0f;
-    gs->pz = 0.0f;
-    gs->pyaw = 0.0f;
     gs->p_fire_cd = 0.0f;
     gs->p_invuln = 2.2f;
     gs->p_recoil = 0.0f;
@@ -120,6 +130,9 @@ void game_generate_new_board(GameState *gs, int wave) {
 
     unsigned int seed = (unsigned int)time(NULL) ^ (unsigned int)(rand() << 16) ^ (unsigned int)(wave * 7919);
     world_generate(&gs->world, wave, seed);
+    gs->px = gs->world.spawn_x;
+    gs->pz = gs->world.spawn_z;
+    gs->pyaw = gs->world.spawn_yaw;
     spawn_enemies(gs, wave);
 }
 
@@ -176,14 +189,32 @@ static void update_enemies(GameState *gs, float dt) {
 
         e->ai_timer -= dt;
         if (e->ai_timer <= 0.0f) {
-            e->ai_timer = frand_range(0.6f, 1.6f);
-            if (has_los && dist > 32.0f) {
-                e->desired_yaw = to_player_yaw + frand_range(-0.35f, 0.35f);
-            } else if (has_los && dist <= 32.0f) {
-                /* Circle strafe */
-                e->desired_yaw = to_player_yaw + (frand_range(0.0f, 1.0f) > 0.5f ? 1.25f : -1.25f);
+            e->ai_timer = frand_range(0.6f, 1.5f);
+            if (e->role == ROLE_DEFENSIVE) {
+                float gdx = gs->world.goal_x - e->x;
+                float gdz = gs->world.goal_z - e->z;
+                float dist_to_goal = sqrtf(gdx * gdx + gdz * gdz);
+                float pdx_g = gs->px - gs->world.goal_x;
+                float pdz_g = gs->pz - gs->world.goal_z;
+                float player_to_goal = sqrtf(pdx_g * pdx_g + pdz_g * pdz_g);
+
+                if (dist_to_goal > 62.0f) {
+                    /* Return toward the Goal defense perimeter */
+                    e->desired_yaw = atan2f(gdx, gdz) + frand_range(-0.3f, 0.3f);
+                } else if (player_to_goal < 75.0f && has_los) {
+                    /* Intercept player approaching the Goal */
+                    e->desired_yaw = to_player_yaw + frand_range(-0.3f, 0.3f);
+                } else {
+                    /* Patrol around the Goal facing the player's side */
+                    e->desired_yaw = atan2f(gdx, gdz) + 1.57f + frand_range(-0.6f, 0.6f);
+                }
             } else {
-                e->desired_yaw = e->yaw + frand_range(-1.4f, 1.4f);
+                /* ROLE_OFFENSIVE: actively hunt and flank the player */
+                if (dist > 34.0f) {
+                    e->desired_yaw = to_player_yaw + frand_range(-0.4f, 0.4f);
+                } else {
+                    e->desired_yaw = to_player_yaw + (frand_range(0.0f, 1.0f) > 0.5f ? 1.25f : -1.25f);
+                }
             }
         }
 
@@ -459,11 +490,15 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
     update_shells(gs, dt);
     update_particles(gs, dt);
 
-    if (gs->enemies_alive == 0 && gs->mode == STATE_PLAYING) {
+    /* Check if player reached the Goal Extraction Beacon */
+    float gdx = gs->px - gs->world.goal_x;
+    float gdz = gs->pz - gs->world.goal_z;
+    if ((gdx * gdx + gdz * gdz) < 8.5f * 8.5f && gs->mode == STATE_PLAYING) {
         gs->mode = STATE_WAVE_CLEAR;
         gs->state_timer = 2.4f;
         gs->score += 500;
         if (gs->score > gs->high_score) gs->high_score = gs->score;
+        gs->audio.sfx_wave = true;
     }
 }
 
@@ -603,7 +638,30 @@ static void draw_radar(const GameState *gs, SDL_Renderer *ren, const Viewport *v
         }
     }
 
-    /* Enemy tank blips */
+    /* Goal / Extraction Beacon blip (pulsing diamond, clamped to radar rim) */
+    {
+        float gdx = gs->world.goal_x - gs->px;
+        float gdz = gs->world.goal_z - gs->pz;
+        float rx = gdx * c - gdz * s;
+        float rz = gdx * s + gdz * c;
+        float sx = (rx / radar_range) * rrad;
+        float sy = -(rz / radar_range) * rrad;
+        float d = sqrtf(sx * sx + sy * sy);
+        if (d > (float)(rrad - 4)) {
+            sx = (sx / d) * (rrad - 4);
+            sy = (sy / d) * (rrad - 4);
+        }
+        int gx = rcx + (int)sx;
+        int gy = rcy + (int)sy;
+        int sz = ((int)(gs->total_time * 4.0f) % 2 == 0) ? 5 : 3;
+        SDL_SetRenderDrawColor(ren, 0, 255, 190, 255);
+        SDL_RenderDrawLine(ren, gx, gy - sz, gx + sz, gy);
+        SDL_RenderDrawLine(ren, gx + sz, gy, gx, gy + sz);
+        SDL_RenderDrawLine(ren, gx, gy + sz, gx - sz, gy);
+        SDL_RenderDrawLine(ren, gx - sz, gy, gx, gy - sz);
+    }
+
+    /* Enemy tank blips (X = offensive hunter, + = defensive guard) */
     for (int i = 0; i < MAX_ENEMIES; i++) {
         const EnemyTank *e = &gs->enemies[i];
         if (!e->active) continue;
@@ -622,8 +680,13 @@ static void draw_radar(const GameState *gs, SDL_Renderer *ren, const Viewport *v
         int bx = rcx + (int)sx;
         int by = rcy + (int)sy;
         SDL_SetRenderDrawColor(ren, 0, 255, e->is_super ? 160 : 80, 255);
-        SDL_RenderDrawLine(ren, bx - 2, by - 2, bx + 2, by + 2);
-        SDL_RenderDrawLine(ren, bx + 2, by - 2, bx - 2, by + 2);
+        if (e->role == ROLE_DEFENSIVE) {
+            SDL_RenderDrawLine(ren, bx - 2, by, bx + 2, by);
+            SDL_RenderDrawLine(ren, bx, by - 2, bx, by + 2);
+        } else {
+            SDL_RenderDrawLine(ren, bx - 2, by - 2, bx + 2, by + 2);
+            SDL_RenderDrawLine(ren, bx + 2, by - 2, bx - 2, by + 2);
+        }
     }
 }
 
@@ -739,6 +802,12 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     snprintf(buf, sizeof(buf), "ENEMIES %d", gs->enemies_alive);
     vfont_draw(ren, 22, 88, 14.0f, buf, 0, 220, 75);
 
+    float gdx = gs->world.goal_x - gs->px;
+    float gdz = gs->world.goal_z - gs->pz;
+    int goal_dist = (int)sqrtf(gdx * gdx + gdz * gdz);
+    snprintf(buf, sizeof(buf), "TARGET  %dM", goal_dist);
+    vfont_draw(ren, 22, 110, 14.0f, buf, 0, 255, 165);
+
     /* Top-right: Lives & Controller indicator */
     vfont_draw(ren, vp->width - 175, 18, 14.0f, "TANKS", 0, 200, 70);
     for (int i = 0; i < gs->lives && i < 5; i++) {
@@ -765,7 +834,7 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     } else if (gs->mode == STATE_TITLE) {
         vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 70, 44.0f, "TANKZONE", 0, 255, 95);
         vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 12, 16.0f,
-                            "RANDOMIZED VECTOR BATTLEFIELD", 0, 190, 70);
+                            "REACH THE EXTRACTION BEACON ON THE OPPOSITE SIDE", 0, 190, 70);
         vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 30, 16.0f,
                             "PAD: L-STICK DRIVE/TURN   RT OR A FIRE", 0, 210, 80);
         vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 56, 16.0f,
