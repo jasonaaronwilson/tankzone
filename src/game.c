@@ -45,7 +45,8 @@ static void spawn_explosion(GameState *gs, float x, float y, float z, int count,
     }
 }
 
-static void spawn_shell(GameState *gs, bool from_player, float x, float y, float z, float yaw, float speed) {
+static void spawn_shell(GameState *gs, bool from_player, float x, float y, float z,
+                        float yaw, float vy, float speed) {
     for (int i = 0; i < MAX_SHELLS; i++) {
         if (!gs->shells[i].active) {
             Shell *s = &gs->shells[i];
@@ -55,7 +56,7 @@ static void spawn_shell(GameState *gs, bool from_player, float x, float y, float
             s->y = y;
             s->z = z;
             s->vx = sinf(yaw) * speed;
-            s->vy = 0.0f;
+            s->vy = vy;
             s->vz = cosf(yaw) * speed;
             s->life = 3.2f;
             return;
@@ -163,22 +164,37 @@ void game_start_new(GameState *gs) {
     gs->audio.sfx_wave = true;
 }
 
-static bool player_aimed_at_enemy(const GameState *gs) {
-    float fx = sinf(gs->pyaw);
-    float fz = cosf(gs->pyaw);
+static int find_auto_target(const GameState *gs, float max_deg, float *out_yaw, float *out_vy) {
+    float max_rad = max_deg * (3.14159265f / 180.0f);
+    float best_dist2 = 175.0f * 175.0f;
+    int best_idx = -1;
+    float my = world_height_at(&gs->world, gs->px, gs->pz) + 2.2f;
+
     for (int i = 0; i < MAX_ENEMIES; i++) {
         const EnemyTank *e = &gs->enemies[i];
         if (!e->active) continue;
         float dx = e->x - gs->px;
         float dz = e->z - gs->pz;
-        float proj = dx * fx + dz * fz;
-        if (proj <= 2.0f || proj > 190.0f) continue;
-        float perp = fabsf(dx * fz - dz * fx);
-        if (perp < 2.8f && world_has_line_of_sight(&gs->world, gs->px, gs->pz, e->x, e->z)) {
-            return true;
+        float d2 = dx * dx + dz * dz;
+        if (d2 < 4.0f || d2 >= best_dist2) continue;
+
+        float yaw_to = atan2f(dx, dz);
+        float diff = fabsf(wrap_angle(yaw_to - gs->pyaw));
+        if (diff > max_rad) continue;
+
+        if (!world_has_line_of_sight(&gs->world, gs->px, gs->pz, e->x, e->z)) continue;
+
+        best_dist2 = d2;
+        best_idx = i;
+        if (out_yaw) *out_yaw = yaw_to;
+        if (out_vy) {
+            float d = sqrtf(d2);
+            float flight_t = d / SHELL_SPEED;
+            float target_y = world_height_at(&gs->world, e->x, e->z) + 1.5f;
+            *out_vy = (target_y - my) / (flight_t > 0.02f ? flight_t : 0.02f);
         }
     }
-    return false;
+    return best_idx;
 }
 
 static void update_enemies(GameState *gs, float dt) {
@@ -267,7 +283,7 @@ static void update_enemies(GameState *gs, float dt) {
             float muzzle_z = e->z + cosf(e->turret_yaw) * 3.4f;
             float muzzle_y = world_height_at(&gs->world, e->x, e->z) + 2.3f;
             float shot_spd = e->is_super ? 78.0f : 62.0f;
-            spawn_shell(gs, false, muzzle_x, muzzle_y, muzzle_z, e->turret_yaw, shot_spd);
+            spawn_shell(gs, false, muzzle_x, muzzle_y, muzzle_z, e->turret_yaw, 0.0f, shot_spd);
             e->fire_cooldown = e->is_super ? frand_range(1.5f, 2.4f) : frand_range(2.2f, 3.6f);
         }
 
@@ -497,12 +513,15 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
 
     gs->audio.engine_throttle = fminf(1.0f, fabsf(in->forward) + 0.5f * fabsf(in->turn));
 
-    /* Player fire */
+    /* Player fire (with +/- 12 degree barrel auto-targeting lock) */
     if (in->fire && gs->p_fire_cd <= 0.0f) {
-        float mx = gs->px + sinf(gs->pyaw) * 3.2f;
-        float mz = gs->pz + cosf(gs->pyaw) * 3.2f;
+        float aim_yaw = gs->pyaw;
+        float aim_vy = 0.0f;
+        find_auto_target(gs, 12.0f, &aim_yaw, &aim_vy);
+        float mx = gs->px + sinf(aim_yaw) * 3.2f;
+        float mz = gs->pz + cosf(aim_yaw) * 3.2f;
         float my = world_height_at(&gs->world, gs->px, gs->pz) + 2.2f;
-        spawn_shell(gs, true, mx, my, mz, gs->pyaw, SHELL_SPEED);
+        spawn_shell(gs, true, mx, my, mz, aim_yaw, aim_vy, SHELL_SPEED);
         gs->p_fire_cd = 0.42f;
         gs->p_recoil = 6.0f;
         gs->audio.sfx_shoot = true;
@@ -713,10 +732,11 @@ static void draw_radar(const GameState *gs, SDL_Renderer *ren, const Viewport *v
     }
 }
 
-static void draw_reticle(const GameState *gs, SDL_Renderer *ren, const Viewport *vp) {
+static void draw_reticle(const GameState *gs, const Camera *cam, SDL_Renderer *ren, const Viewport *vp) {
     int cx = vp->width / 2;
     int cy = (int)(vp->horizon_y + gs->p_recoil);
-    bool locked = player_aimed_at_enemy(gs);
+    int target_idx = find_auto_target(gs, 12.0f, NULL, NULL);
+    bool locked = (target_idx >= 0);
 
     Uint8 g = locked ? 255 : 190;
     Uint8 b = locked ? 130 : 50;
@@ -744,6 +764,23 @@ static void draw_reticle(const GameState *gs, SDL_Renderer *ren, const Viewport 
 
     SDL_RenderDrawLine(ren, cx + br, cy + br, cx + br - bl, cy + br);
     SDL_RenderDrawLine(ren, cx + br, cy + br, cx + br, cy + br - bl);
+
+    /* Auto-target lock diamond on the locked enemy tank */
+    if (locked) {
+        const EnemyTank *e = &gs->enemies[target_idx];
+        float ey = world_height_at(&gs->world, e->x, e->z);
+        Vec3 tgt = vec3(e->x, ey + 1.5f, e->z);
+        int tx0, ty0, tx1, ty1;
+        if (project_line_3d(tgt, tgt, cam, vp, &tx0, &ty0, &tx1, &ty1, NULL)) {
+            int d = 18;
+            SDL_SetRenderDrawColor(ren, 0, 255, 175, 255);
+            SDL_RenderDrawLine(ren, tx0, ty0 - d, tx0 + d, ty0);
+            SDL_RenderDrawLine(ren, tx0 + d, ty0, tx0, ty0 + d);
+            SDL_RenderDrawLine(ren, tx0, ty0 + d, tx0 - d, ty0);
+            SDL_RenderDrawLine(ren, tx0 - d, ty0, tx0, ty0 - d);
+            vfont_draw_centered(ren, tx0, ty0 - d - 14, 10.0f, "LOCK", 0, 255, 175);
+        }
+    }
 }
 
 static void draw_cracked_glass(SDL_Renderer *ren, const Viewport *vp) {
@@ -852,7 +889,7 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     draw_radar(gs, ren, vp);
 
     if (gs->mode == STATE_PLAYING) {
-        draw_reticle(gs, ren, vp);
+        draw_reticle(gs, &cam, ren, vp);
         if (gs->p_hit_timer > 0.45f) {
             draw_cracked_glass(ren, vp);
         }
