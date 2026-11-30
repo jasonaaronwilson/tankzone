@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #define STICK_DEADZONE 6500
 
 typedef struct {
@@ -97,6 +101,141 @@ static SDL_GameController *open_first_controller(void) {
 #define TANKZONE_VERSION 0
 #endif
 
+typedef struct {
+    SDL_Window *win;
+    SDL_Renderer *ren;
+    SDL_AudioDeviceID audio_dev;
+    SynthAudio synth;
+    SDL_GameController *pad;
+    GameState gs;
+    Viewport vp;
+    int win_w;
+    int win_h;
+    bool running;
+    bool prev_start;
+    bool prev_new_board;
+    Uint64 prev_ticks;
+    double freq;
+} AppContext;
+
+static void main_loop_step(void *arg) {
+    AppContext *ctx = (AppContext *)arg;
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_QUIT) {
+            ctx->running = false;
+        } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_RESIZED) {
+            ctx->win_w = ev.window.data1;
+            ctx->win_h = ev.window.data2;
+            ctx->vp = viewport_create(ctx->win_w, ctx->win_h, 75.0f);
+        } else if (ev.type == SDL_CONTROLLERDEVICEADDED) {
+            if (!ctx->pad) {
+                ctx->pad = SDL_GameControllerOpen(ev.cdevice.which);
+            }
+        } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+            if (ctx->pad) {
+                SDL_Joystick *js = SDL_GameControllerGetJoystick(ctx->pad);
+                if (js && SDL_JoystickInstanceID(js) == ev.cdevice.which) {
+                    SDL_GameControllerClose(ctx->pad);
+                    ctx->pad = open_first_controller();
+                }
+            }
+        }
+    }
+
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+#ifndef __EMSCRIPTEN__
+    if (keys[SDL_SCANCODE_ESCAPE]) {
+        ctx->running = false;
+    }
+#endif
+
+    PlayerInput in;
+    memset(&in, 0, sizeof(in));
+
+    /* Keyboard input */
+    if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) in.forward += 1.0f;
+    if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) in.forward -= 1.0f;
+    if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) in.turn -= 1.0f;
+    if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) in.turn += 1.0f;
+    if (keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_Z]) in.fire = true;
+
+    bool start_down = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_P];
+    bool new_board_down = keys[SDL_SCANCODE_N];
+
+    /* Game Controller input */
+    if (ctx->pad && SDL_GameControllerGetAttached(ctx->pad)) {
+        in.controller_connected = true;
+        const char *cname = SDL_GameControllerName(ctx->pad);
+        if (cname) {
+            snprintf(in.controller_name, sizeof(in.controller_name), "%s", cname);
+        }
+
+        float ly = -normalize_axis(SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_LEFTY));
+        float lx = normalize_axis(SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_LEFTX));
+        float rx = normalize_axis(SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_RIGHTX));
+        Sint16 rt = SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+
+        in.forward += ly;
+        in.turn += lx + rx * 0.75f;
+
+        if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) in.forward += 1.0f;
+        if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) in.forward -= 1.0f;
+        if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) in.turn -= 1.0f;
+        if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) in.turn += 1.0f;
+
+        if (rt > 8000 ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_A) ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_X) ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
+            in.fire = true;
+        }
+
+        if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_START)) {
+            start_down = true;
+        }
+        if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_Y) ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_BACK)) {
+            new_board_down = true;
+        }
+    }
+
+    if (in.forward > 1.0f) in.forward = 1.0f;
+    if (in.forward < -1.0f) in.forward = -1.0f;
+    if (in.turn > 1.0f) in.turn = 1.0f;
+    if (in.turn < -1.0f) in.turn = -1.0f;
+
+    in.start_pressed = start_down && !ctx->prev_start;
+    in.new_board_pressed = new_board_down && !ctx->prev_new_board;
+    ctx->prev_start = start_down;
+    ctx->prev_new_board = new_board_down;
+
+    Uint64 now = SDL_GetPerformanceCounter();
+    float dt = (float)((double)(now - ctx->prev_ticks) / ctx->freq);
+    ctx->prev_ticks = now;
+
+    game_update(&ctx->gs, &in, dt);
+
+    if (ctx->audio_dev > 0) {
+        SDL_LockAudioDevice(ctx->audio_dev);
+        ctx->synth.engine_throttle = ctx->gs.audio.engine_throttle;
+        if (ctx->gs.audio.sfx_shoot) ctx->synth.shoot_t = 0.22f;
+        if (ctx->gs.audio.sfx_explode) ctx->synth.explode_t = 0.55f;
+        if (ctx->gs.audio.sfx_hit) ctx->synth.hit_t = 0.35f;
+        if (ctx->gs.audio.sfx_wave) ctx->synth.wave_t = 0.40f;
+        SDL_UnlockAudioDevice(ctx->audio_dev);
+    }
+
+    game_render(&ctx->gs, ctx->ren, &ctx->vp, &in);
+    SDL_RenderPresent(ctx->ren);
+
+#ifdef __EMSCRIPTEN__
+    if (!ctx->running) {
+        emscripten_cancel_main_loop();
+    }
+#endif
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -108,35 +247,36 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int win_w = 1280;
-    int win_h = 800;
-    SDL_Window *win = SDL_CreateWindow(
+    static AppContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.win_w = 1280;
+    ctx.win_h = 800;
+
+    ctx.win = SDL_CreateWindow(
         "TANKZONE - Vector Battlefield",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        win_w, win_h,
+        ctx.win_w, ctx.win_h,
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
-    if (!win) {
+    if (!ctx.win) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
 
-    SDL_Renderer *ren = SDL_CreateRenderer(
-        win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!ren) {
-        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    ctx.ren = SDL_CreateRenderer(
+        ctx.win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ctx.ren) {
+        ctx.ren = SDL_CreateRenderer(ctx.win, -1, SDL_RENDERER_SOFTWARE);
     }
-    if (!ren) {
+    if (!ctx.ren) {
         fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(win);
+        SDL_DestroyWindow(ctx.win);
         SDL_Quit();
         return 1;
     }
 
     /* Setup optional retro audio */
-    SynthAudio synth;
-    memset(&synth, 0, sizeof(synth));
-    synth.noise_seed = 0x9E3779B9u;
+    ctx.synth.noise_seed = 0x9E3779B9u;
 
     SDL_AudioSpec want, have;
     SDL_zero(want);
@@ -145,137 +285,32 @@ int main(int argc, char **argv) {
     want.channels = 1;
     want.samples = 1024;
     want.callback = audio_callback;
-    want.userdata = &synth;
-    SDL_AudioDeviceID audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (audio_dev > 0) {
-        SDL_PauseAudioDevice(audio_dev, 0);
+    want.userdata = &ctx.synth;
+    ctx.audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (ctx.audio_dev > 0) {
+        SDL_PauseAudioDevice(ctx.audio_dev, 0);
     }
 
-    SDL_GameController *pad = open_first_controller();
+    ctx.pad = open_first_controller();
 
-    GameState gs;
-    game_init(&gs);
-    Viewport vp = viewport_create(win_w, win_h, 75.0f);
+    game_init(&ctx.gs);
+    ctx.vp = viewport_create(ctx.win_w, ctx.win_h, 75.0f);
+    ctx.running = true;
+    ctx.prev_ticks = SDL_GetPerformanceCounter();
+    ctx.freq = (double)SDL_GetPerformanceFrequency();
 
-    bool running = true;
-    bool prev_start = false;
-    bool prev_new_board = false;
-    Uint64 prev_ticks = SDL_GetPerformanceCounter();
-    double freq = (double)SDL_GetPerformanceFrequency();
-
-    while (running) {
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) {
-                running = false;
-            } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_RESIZED) {
-                win_w = ev.window.data1;
-                win_h = ev.window.data2;
-                vp = viewport_create(win_w, win_h, 75.0f);
-            } else if (ev.type == SDL_CONTROLLERDEVICEADDED) {
-                if (!pad) {
-                    pad = SDL_GameControllerOpen(ev.cdevice.which);
-                }
-            } else if (ev.type == SDL_CONTROLLERDEVICEREMOVED) {
-                if (pad) {
-                    SDL_Joystick *js = SDL_GameControllerGetJoystick(pad);
-                    if (js && SDL_JoystickInstanceID(js) == ev.cdevice.which) {
-                        SDL_GameControllerClose(pad);
-                        pad = open_first_controller();
-                    }
-                }
-            }
-        }
-
-        const Uint8 *keys = SDL_GetKeyboardState(NULL);
-        if (keys[SDL_SCANCODE_ESCAPE]) {
-            running = false;
-        }
-
-        PlayerInput in;
-        memset(&in, 0, sizeof(in));
-
-        /* Keyboard input */
-        if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) in.forward += 1.0f;
-        if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) in.forward -= 1.0f;
-        if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) in.turn -= 1.0f;
-        if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) in.turn += 1.0f;
-        if (keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_Z]) in.fire = true;
-
-        bool start_down = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_P];
-        bool new_board_down = keys[SDL_SCANCODE_N];
-
-        /* Game Controller input */
-        if (pad && SDL_GameControllerGetAttached(pad)) {
-            in.controller_connected = true;
-            const char *cname = SDL_GameControllerName(pad);
-            if (cname) {
-                snprintf(in.controller_name, sizeof(in.controller_name), "%s", cname);
-            }
-
-            float ly = -normalize_axis(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY));
-            float lx = normalize_axis(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX));
-            float rx = normalize_axis(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX));
-            Sint16 rt = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-
-            in.forward += ly;
-            in.turn += lx + rx * 0.75f;
-
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP)) in.forward += 1.0f;
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) in.forward -= 1.0f;
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) in.turn -= 1.0f;
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) in.turn += 1.0f;
-
-            if (rt > 8000 ||
-                SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) ||
-                SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X) ||
-                SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
-                in.fire = true;
-            }
-
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)) {
-                start_down = true;
-            }
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y) ||
-                SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK)) {
-                new_board_down = true;
-            }
-        }
-
-        if (in.forward > 1.0f) in.forward = 1.0f;
-        if (in.forward < -1.0f) in.forward = -1.0f;
-        if (in.turn > 1.0f) in.turn = 1.0f;
-        if (in.turn < -1.0f) in.turn = -1.0f;
-
-        in.start_pressed = start_down && !prev_start;
-        in.new_board_pressed = new_board_down && !prev_new_board;
-        prev_start = start_down;
-        prev_new_board = new_board_down;
-
-        Uint64 now = SDL_GetPerformanceCounter();
-        float dt = (float)((double)(now - prev_ticks) / freq);
-        prev_ticks = now;
-
-        game_update(&gs, &in, dt);
-
-        if (audio_dev > 0) {
-            SDL_LockAudioDevice(audio_dev);
-            synth.engine_throttle = gs.audio.engine_throttle;
-            if (gs.audio.sfx_shoot) synth.shoot_t = 0.22f;
-            if (gs.audio.sfx_explode) synth.explode_t = 0.55f;
-            if (gs.audio.sfx_hit) synth.hit_t = 0.35f;
-            if (gs.audio.sfx_wave) synth.wave_t = 0.40f;
-            SDL_UnlockAudioDevice(audio_dev);
-        }
-
-        game_render(&gs, ren, &vp, &in);
-        SDL_RenderPresent(ren);
+#ifdef __EMSCRIPTEN__
+    emscripten_set_main_loop_arg(main_loop_step, &ctx, 0, 1);
+#else
+    while (ctx.running) {
+        main_loop_step(&ctx);
     }
+#endif
 
-    if (pad) SDL_GameControllerClose(pad);
-    if (audio_dev > 0) SDL_CloseAudioDevice(audio_dev);
-    SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
+    if (ctx.pad) SDL_GameControllerClose(ctx.pad);
+    if (ctx.audio_dev > 0) SDL_CloseAudioDevice(ctx.audio_dev);
+    SDL_DestroyRenderer(ctx.ren);
+    SDL_DestroyWindow(ctx.win);
     SDL_Quit();
     return 0;
 }

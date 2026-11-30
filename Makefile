@@ -8,9 +8,19 @@ OBJS = $(SRCS:.c=.o)
 DEPS = $(SRCS:.c=.d)
 TARGET = tankzone
 
-.PHONY: all clean run
+.PHONY: all web clean run
 
 all: $(TARGET)
+
+web: docs/tankzone.js
+
+docs/tankzone.js: $(SRCS) VERSION
+	mkdir -p docs /tmp/emcache
+	@if [ ! -f /tmp/emcache/sysroot_install.stamp ] && [ -d /usr/share/emscripten/cache ]; then \
+		cp -rn /usr/share/emscripten/cache/* /tmp/emcache/; \
+	fi
+	EM_CACHE=/tmp/emcache EM_FROZEN_CACHE=0 emcc $(SRCS) -Wall -Wextra -Werror -O2 -std=c11 -DTANKZONE_VERSION=$(VERSION) \
+		-sUSE_SDL=2 -sALLOW_MEMORY_GROWTH=1 -lm -o $@
 
 $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
