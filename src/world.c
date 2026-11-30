@@ -270,11 +270,40 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
     }
 }
 
+static float raw_terrain_height(const World *w, float x, float z) {
+    float h = 7.5f
+        + 4.5f * sinf(x * 0.036f + w->terrain_phase[0]) * cosf(z * 0.034f + w->terrain_phase[1])
+        + 2.4f * sinf((x + z) * 0.048f + w->terrain_phase[2])
+        + 1.4f * cosf((x - z) * 0.064f + w->terrain_phase[3]);
+    return h;
+}
+
+float world_height_at(const World *w, float x, float z) {
+    float h = raw_terrain_height(w, x, z);
+    for (int i = 0; i < w->num_lakes; i++) {
+        const Lake *lk = &w->lakes[i];
+        float dx = x - lk->cx;
+        float dz = z - lk->cz;
+        float d2 = dx * dx + dz * dz;
+        float outer = lk->bound_r + 16.0f;
+        if (d2 < outer * outer) {
+            float d = sqrtf(d2);
+            if (d <= lk->bound_r) {
+                return lk->water_y;
+            }
+            float t = (d - lk->bound_r) / 16.0f;
+            float s = t * t * (3.0f - 2.0f * t);
+            h = lk->water_y + (h - lk->water_y) * s;
+        }
+    }
+    return h;
+}
+
 bool world_point_hits_building(const World *w, float x, float y, float z) {
     for (int i = 0; i < w->num_buildings; i++) {
         const Building *b = &w->buildings[i];
         if (b->hp <= 0) continue;
-        if (y < 0.0f || y > b->height) continue;
+        if (y < b->base_y || y > b->base_y + b->height) continue;
         if (circle_hits_building(b, x, z, 0.35f)) {
             return true;
         }
@@ -288,7 +317,7 @@ bool world_damage_at_point(World *w, float x, float y, float z, bool *destroyed_
     for (int i = 0; i < w->num_buildings; i++) {
         Building *b = &w->buildings[i];
         if (b->hp <= 0) continue;
-        if (y < 0.0f || y > b->height) continue;
+        if (y < b->base_y || y > b->base_y + b->height) continue;
         if (circle_hits_building(b, x, z, 0.45f)) {
             b->hp--;
             if (b->hp <= 0 && destroyed_out) *destroyed_out = true;
@@ -298,9 +327,10 @@ bool world_damage_at_point(World *w, float x, float y, float z, bool *destroyed_
 
     for (int i = 0; i < w->num_fences; i++) {
         Fence *f = &w->fences[i];
-        if (y < 0.0f || y > f->height + 0.5f) continue;
         for (int s = 0; s < f->num_pts - 1; s++) {
             if (f->seg_hp[s] <= 0) continue;
+            float fy = 0.5f * (f->py[s] + f->py[s + 1]);
+            if (y < fy - 0.5f || y > fy + f->height + 0.6f) continue;
             float cx, cz;
             closest_point_on_seg(x, z, f->px[s], f->pz[s], f->px[s + 1], f->pz[s + 1], &cx, &cz);
             if (dist_sq(x, z, cx, cz) < 0.75f * 0.75f) {
@@ -315,16 +345,22 @@ bool world_damage_at_point(World *w, float x, float y, float z, bool *destroyed_
 }
 
 bool world_has_line_of_sight(const World *w, float x0, float z0, float x1, float z1) {
+    float y0 = world_height_at(w, x0, z0) + 2.3f;
+    float y1 = world_height_at(w, x1, z1) + 2.3f;
     float dx = x1 - x0;
     float dz = z1 - z0;
     float dist = sqrtf(dx * dx + dz * dz);
-    int steps = (int)(dist / 3.0f);
+    int steps = (int)(dist / 4.0f);
     if (steps < 2) steps = 2;
     for (int s = 1; s < steps; s++) {
         float t = (float)s / (float)steps;
         float px = x0 + dx * t;
+        float py = y0 + (y1 - y0) * t;
         float pz = z0 + dz * t;
-        if (world_point_hits_building(w, px, 2.0f, pz)) {
+        if (py < world_height_at(w, px, pz) + 0.3f) {
+            return false;
+        }
+        if (world_point_hits_building(w, px, py, pz)) {
             return false;
         }
     }
@@ -340,6 +376,10 @@ void world_generate(World *w, int board_num, unsigned int seed) {
     w->num_trees = 0;
 
     rng_seed(seed);
+
+    for (int i = 0; i < 4; i++) {
+        w->terrain_phase[i] = rng_float(0.0f, 6.283185f);
+    }
 
     /* Choose opposite-side Spawn and Goal positions */
     float edge = WORLD_HALF_SIZE - 26.0f;
@@ -402,6 +442,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         Lake *lk = &w->lakes[w->num_lakes++];
         lk->cx = cx;
         lk->cz = cz;
+        lk->water_y = raw_terrain_height(w, cx, cz) - 0.35f;
         lk->num_verts = rng_int(10, MAX_LAKE_VERTS);
         float max_r = 0.0f;
         float phase = rng_float(0.0f, 6.28f);
@@ -452,6 +493,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         Building *b = &w->buildings[w->num_buildings++];
         b->x = x;
         b->z = z;
+        b->base_y = world_height_at(w, x, z);
         b->hx = hx;
         b->hz = hz;
         b->type = (BuildingType)rng_int(0, 3);
@@ -483,6 +525,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         bool valid = true;
         for (int p = 0; p < f.num_pts; p++) {
             f.px[p] = sx;
+            f.py[p] = world_height_at(w, sx, sz);
             f.pz[p] = sz;
 
             if (fabsf(sx) > WORLD_HALF_SIZE - 12.0f || fabsf(sz) > WORLD_HALF_SIZE - 12.0f ||
@@ -546,6 +589,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         Tree *tr = &w->trees[w->num_trees++];
         tr->x = tx;
         tr->z = tz;
+        tr->base_y = world_height_at(w, tx, tz);
         tr->type = (TreeType)rng_int(0, 3);
         tr->yaw = rng_float(0.0f, 6.283185f);
         if (tr->type == TREE_PINE) {
@@ -574,7 +618,7 @@ static Vec3 bldg_pt(const Building *b, float lx, float ly, float lz) {
     }
     float c = cosf(b->yaw);
     float s = sinf(b->yaw);
-    return vec3(b->x + lx * c - lz * s, ly, b->z + lx * s + lz * c);
+    return vec3(b->x + lx * c - lz * s, b->base_y + ly, b->z + lx * s + lz * c);
 }
 
 static void draw_wire_box(SDL_Renderer *ren, const Building *b,
@@ -915,7 +959,7 @@ static void draw_house_barn(SDL_Renderer *ren, const Building *b,
 static Vec3 tree_pt(const Tree *t, float lx, float ly, float lz) {
     float c = cosf(t->yaw);
     float s = sinf(t->yaw);
-    return vec3(t->x + lx * c - lz * s, ly, t->z + lx * s + lz * c);
+    return vec3(t->x + lx * c - lz * s, t->base_y + ly, t->z + lx * s + lz * c);
 }
 
 static void draw_tree_ring(SDL_Renderer *ren, const Tree *t, float y, float r, int sides,
@@ -936,14 +980,14 @@ static void draw_tree(SDL_Renderer *ren, const Tree *t, const Camera *cam, const
     if (t->type == TREE_PINE) {
         /* Trunk */
         float trunk_top = h * 0.34f;
-        draw_line_3d(ren, vec3(t->x, 0.0f, t->z), vec3(t->x, trunk_top, t->z), cam, vp, 0, 155, 45, true);
+        draw_line_3d(ren, tree_pt(t, 0.0f, 0.0f, 0.0f), tree_pt(t, 0.0f, trunk_top, 0.0f), cam, vp, 0, 155, 45, true);
         /* 3 tiered evergreen cones */
         for (int tier = 0; tier < 3; tier++) {
             float y_bot = h * (0.24f + tier * 0.22f);
             float y_top = h * (0.56f + tier * 0.22f);
             float tr = r * (1.0f - tier * 0.26f);
             draw_tree_ring(ren, t, y_bot, tr, 6, cam, vp, 0, 215, 65);
-            Vec3 tip = vec3(t->x, y_top, t->z);
+            Vec3 tip = tree_pt(t, 0.0f, y_top, 0.0f);
             for (int k = 0; k < 6; k++) {
                 float ang = (float)k * (6.2831853f / 6.0f);
                 draw_line_3d(ren, tree_pt(t, cosf(ang) * tr, y_bot, sinf(ang) * tr),
@@ -953,10 +997,10 @@ static void draw_tree(SDL_Renderer *ren, const Tree *t, const Camera *cam, const
     } else if (t->type == TREE_OAK) {
         /* Sturdy trunk + angled main branches */
         float fork_y = h * 0.42f;
-        draw_line_3d(ren, vec3(t->x, 0.0f, t->z), vec3(t->x, fork_y, t->z), cam, vp, 0, 150, 45, true);
+        draw_line_3d(ren, tree_pt(t, 0.0f, 0.0f, 0.0f), tree_pt(t, 0.0f, fork_y, 0.0f), cam, vp, 0, 150, 45, true);
         for (int b = 0; b < 3; b++) {
             float ang = (float)b * 2.0944f;
-            draw_line_3d(ren, vec3(t->x, fork_y * 0.85f, t->z),
+            draw_line_3d(ren, tree_pt(t, 0.0f, fork_y * 0.85f, 0.0f),
                          tree_pt(t, cosf(ang) * r * 0.55f, h * 0.65f, sinf(ang) * r * 0.55f),
                          cam, vp, 0, 150, 45, true);
         }
@@ -974,16 +1018,16 @@ static void draw_tree(SDL_Renderer *ren, const Tree *t, const Camera *cam, const
             Vec3 p_hi = tree_pt(t, cosf(ang) * r * 0.55f, y_hi, sinf(ang) * r * 0.55f);
             draw_line_3d(ren, p_lo, p_mid, cam, vp, 0, 210, 65, true);
             draw_line_3d(ren, p_mid, p_hi, cam, vp, 0, 210, 65, true);
-            draw_line_3d(ren, p_hi, vec3(t->x, h, t->z), cam, vp, 0, 220, 70, true);
+            draw_line_3d(ren, p_hi, tree_pt(t, 0.0f, h, 0.0f), cam, vp, 0, 220, 70, true);
         }
     } else if (t->type == TREE_CYPRESS) {
         /* Tall narrow columnar cypress */
         float base_y = h * 0.14f;
         float mid_y = h * 0.48f;
-        draw_line_3d(ren, vec3(t->x, 0.0f, t->z), vec3(t->x, base_y, t->z), cam, vp, 0, 150, 45, true);
+        draw_line_3d(ren, tree_pt(t, 0.0f, 0.0f, 0.0f), tree_pt(t, 0.0f, base_y, 0.0f), cam, vp, 0, 150, 45, true);
         draw_tree_ring(ren, t, base_y, r * 0.55f, 6, cam, vp, 0, 195, 65);
         draw_tree_ring(ren, t, mid_y, r, 6, cam, vp, 0, 230, 75);
-        Vec3 tip = vec3(t->x, h, t->z);
+        Vec3 tip = tree_pt(t, 0.0f, h, 0.0f);
         for (int k = 0; k < 6; k++) {
             float ang = (float)k * (6.2831853f / 6.0f);
             Vec3 pb = tree_pt(t, cosf(ang) * r * 0.55f, base_y, sinf(ang) * r * 0.55f);
@@ -993,7 +1037,7 @@ static void draw_tree(SDL_Renderer *ren, const Tree *t, const Camera *cam, const
         }
     } else { /* TREE_DEAD */
         /* Gnarled bare trunk with forked branches */
-        Vec3 p0 = vec3(t->x, 0.0f, t->z);
+        Vec3 p0 = tree_pt(t, 0.0f, 0.0f, 0.0f);
         Vec3 p1 = tree_pt(t, r * 0.12f, h * 0.42f, 0.0f);
         Vec3 p2 = tree_pt(t, -r * 0.08f, h * 0.72f, r * 0.08f);
         draw_line_3d(ren, p0, p1, cam, vp, 0, 180, 55, true);
@@ -1020,42 +1064,60 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         draw_line_3d(ren, a0, a, cam, vp, 0, 65, 20, false);
     }
 
-    /* 2. Ground grid markers / arena perimeter */
-    for (float g = -WORLD_HALF_SIZE; g <= WORLD_HALF_SIZE; g += 100.0f) {
-        draw_line_3d(ren, vec3(g, 0.0f, -WORLD_HALF_SIZE), vec3(g, 0.0f, WORLD_HALF_SIZE),
-                     cam, vp, 0, 42, 12, true);
-        draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, 0.0f, g), vec3(WORLD_HALF_SIZE, 0.0f, g),
-                     cam, vp, 0, 42, 12, true);
+    /* 2. Segmented terrain elevation mesh & perimeter */
+    float grid_step = 30.0f;
+    float seg_step = 15.0f;
+    for (float g = -WORLD_HALF_SIZE; g <= WORLD_HALF_SIZE; g += grid_step) {
+        for (float s = -WORLD_HALF_SIZE; s < WORLD_HALF_SIZE; s += seg_step) {
+            float sn = s + seg_step;
+            if (dist_sq(g, s, cam->x, cam->z) < 230.0f * 230.0f) {
+                draw_line_3d(ren,
+                             vec3(g, world_height_at(w, g, s), s),
+                             vec3(g, world_height_at(w, g, sn), sn),
+                             cam, vp, 0, 95, 32, true);
+            }
+            if (dist_sq(s, g, cam->x, cam->z) < 230.0f * 230.0f) {
+                draw_line_3d(ren,
+                             vec3(s, world_height_at(w, s, g), g),
+                             vec3(sn, world_height_at(w, sn, g), g),
+                             cam, vp, 0, 95, 32, true);
+            }
+        }
     }
 
     /* Perimeter boundary posts */
     for (float p = -WORLD_HALF_SIZE; p <= WORLD_HALF_SIZE; p += 30.0f) {
-        draw_line_3d(ren, vec3(p, 0.0f, -WORLD_HALF_SIZE), vec3(p, 3.5f, -WORLD_HALF_SIZE),
+        float y0 = world_height_at(w, p, -WORLD_HALF_SIZE);
+        float y1 = world_height_at(w, p,  WORLD_HALF_SIZE);
+        float y2 = world_height_at(w, -WORLD_HALF_SIZE, p);
+        float y3 = world_height_at(w,  WORLD_HALF_SIZE, p);
+        draw_line_3d(ren, vec3(p, y0, -WORLD_HALF_SIZE), vec3(p, y0 + 3.5f, -WORLD_HALF_SIZE),
                      cam, vp, 0, 170, 50, true);
-        draw_line_3d(ren, vec3(p, 0.0f, WORLD_HALF_SIZE), vec3(p, 3.5f, WORLD_HALF_SIZE),
+        draw_line_3d(ren, vec3(p, y1, WORLD_HALF_SIZE), vec3(p, y1 + 3.5f, WORLD_HALF_SIZE),
                      cam, vp, 0, 170, 50, true);
-        draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, 0.0f, p), vec3(-WORLD_HALF_SIZE, 3.5f, p),
+        draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, y2, p), vec3(-WORLD_HALF_SIZE, y2 + 3.5f, p),
                      cam, vp, 0, 170, 50, true);
-        draw_line_3d(ren, vec3(WORLD_HALF_SIZE, 0.0f, p), vec3(WORLD_HALF_SIZE, 3.5f, p),
+        draw_line_3d(ren, vec3(WORLD_HALF_SIZE, y3, p), vec3(WORLD_HALF_SIZE, y3 + 3.5f, p),
                      cam, vp, 0, 170, 50, true);
     }
 
     /* 3. Lakes (shoreline + inner ripple ring + water shimmer dashes) */
     for (int i = 0; i < w->num_lakes; i++) {
         const Lake *lk = &w->lakes[i];
-        if (dist_sq(lk->cx, lk->cz, cam->x, cam->z) > 290.0f * 290.0f) continue;
+        if (dist_sq(lk->cx, lk->cz, cam->x, cam->z) > 330.0f * 330.0f) continue;
 
+        float wy = lk->water_y;
         float shimmer = 0.68f + 0.06f * sinf(time_sec * 2.2f + (float)i);
         for (int v = 0; v < lk->num_verts; v++) {
             int vn = (v + 1) % lk->num_verts;
-            Vec3 a = vec3(lk->vx[v], 0.0f, lk->vz[v]);
-            Vec3 b = vec3(lk->vx[vn], 0.0f, lk->vz[vn]);
+            Vec3 a = vec3(lk->vx[v], wy, lk->vz[v]);
+            Vec3 b = vec3(lk->vx[vn], wy, lk->vz[vn]);
             draw_line_3d(ren, a, b, cam, vp, 0, 235, 110, true);
 
             /* Inner concentric water ring */
-            Vec3 ia = vec3(lk->cx + (lk->vx[v] - lk->cx) * shimmer, 0.0f,
+            Vec3 ia = vec3(lk->cx + (lk->vx[v] - lk->cx) * shimmer, wy,
                            lk->cz + (lk->vz[v] - lk->cz) * shimmer);
-            Vec3 ib = vec3(lk->cx + (lk->vx[vn] - lk->cx) * shimmer, 0.0f,
+            Vec3 ib = vec3(lk->cx + (lk->vx[vn] - lk->cx) * shimmer, wy,
                            lk->cz + (lk->vz[vn] - lk->cz) * shimmer);
             draw_line_3d(ren, ia, ib, cam, vp, 0, 140, 70, true);
         }
@@ -1066,8 +1128,8 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
             float half_w = lk->bound_r * (0.42f - 0.08f * fabsf((float)wv));
             float shift = sinf(time_sec * 1.8f + wv * 1.3f) * 1.5f;
             draw_line_3d(ren,
-                         vec3(lk->cx - half_w + shift, 0.0f, lk->cz + off_z),
-                         vec3(lk->cx + half_w + shift, 0.0f, lk->cz + off_z),
+                         vec3(lk->cx - half_w + shift, wy, lk->cz + off_z),
+                         vec3(lk->cx + half_w + shift, wy, lk->cz + off_z),
                          cam, vp, 0, 120, 60, true);
         }
     }
@@ -1078,28 +1140,31 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         for (int p = 0; p < f->num_pts; p++) {
             bool left_ok = (p > 0) && (f->seg_hp[p - 1] > 0);
             bool right_ok = (p < f->num_pts - 1) && (f->seg_hp[p] > 0);
+            float py = f->py[p];
             if (left_ok || right_ok) {
-                Vec3 bot = vec3(f->px[p], 0.0f, f->pz[p]);
-                Vec3 top = vec3(f->px[p], f->height, f->pz[p]);
+                Vec3 bot = vec3(f->px[p], py, f->pz[p]);
+                Vec3 top = vec3(f->px[p], py + f->height, f->pz[p]);
                 draw_line_3d(ren, bot, top, cam, vp, 0, 220, 75, true);
             }
 
             if (p < f->num_pts - 1 && f->seg_hp[p] > 0) {
+                float py_n = f->py[p + 1];
                 if (f->seg_hp[p] >= 2) {
-                    Vec3 top = vec3(f->px[p], f->height, f->pz[p]);
-                    Vec3 top_n = vec3(f->px[p + 1], f->height, f->pz[p + 1]);
-                    Vec3 mid = vec3(f->px[p], f->height * 0.5f, f->pz[p]);
-                    Vec3 mid_n = vec3(f->px[p + 1], f->height * 0.5f, f->pz[p + 1]);
+                    Vec3 top = vec3(f->px[p], py + f->height, f->pz[p]);
+                    Vec3 top_n = vec3(f->px[p + 1], py_n + f->height, f->pz[p + 1]);
+                    Vec3 mid = vec3(f->px[p], py + f->height * 0.5f, f->pz[p]);
+                    Vec3 mid_n = vec3(f->px[p + 1], py_n + f->height * 0.5f, f->pz[p + 1]);
                     draw_line_3d(ren, top, top_n, cam, vp, 0, 210, 70, true);
                     draw_line_3d(ren, mid, mid_n, cam, vp, 0, 165, 55, true);
                 } else {
                     /* Damaged fence segment: broken/sagging rails */
                     float mx = 0.5f * (f->px[p] + f->px[p + 1]);
+                    float my = 0.5f * (py + py_n);
                     float mz = 0.5f * (f->pz[p] + f->pz[p + 1]);
-                    draw_line_3d(ren, vec3(f->px[p], f->height * 0.85f, f->pz[p]),
-                                 vec3(mx, f->height * 0.25f, mz), cam, vp, 0, 150, 45, true);
-                    draw_line_3d(ren, vec3(mx, f->height * 0.45f, mz),
-                                 vec3(f->px[p + 1], f->height * 0.65f, f->pz[p + 1]), cam, vp, 0, 150, 45, true);
+                    draw_line_3d(ren, vec3(f->px[p], py + f->height * 0.85f, f->pz[p]),
+                                 vec3(mx, my + f->height * 0.25f, mz), cam, vp, 0, 150, 45, true);
+                    draw_line_3d(ren, vec3(mx, my + f->height * 0.45f, mz),
+                                 vec3(f->px[p + 1], py_n + f->height * 0.65f, f->pz[p + 1]), cam, vp, 0, 150, 45, true);
                 }
             }
         }
@@ -1163,6 +1228,7 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
     {
         float gx = w->goal_x;
         float gz = w->goal_z;
+        float gy = world_height_at(w, gx, gz);
         float pulse = 1.0f + 0.14f * sinf(time_sec * 4.5f);
         float outer_r = 7.5f * pulse;
         float inner_r = 4.2f;
@@ -1171,27 +1237,27 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
             float a0 = (float)k * (6.2831853f / 8.0f);
             float a1 = (float)(k + 1) * (6.2831853f / 8.0f);
             draw_line_3d(ren,
-                         vec3(gx + cosf(a0) * outer_r, 0.05f, gz + sinf(a0) * outer_r),
-                         vec3(gx + cosf(a1) * outer_r, 0.05f, gz + sinf(a1) * outer_r),
+                         vec3(gx + cosf(a0) * outer_r, gy + 0.05f, gz + sinf(a0) * outer_r),
+                         vec3(gx + cosf(a1) * outer_r, gy + 0.05f, gz + sinf(a1) * outer_r),
                          cam, vp, 0, 255, 165, false);
             draw_line_3d(ren,
-                         vec3(gx + cosf(a0) * inner_r, 0.05f, gz + sinf(a0) * inner_r),
-                         vec3(gx + cosf(a1) * inner_r, 0.05f, gz + sinf(a1) * inner_r),
+                         vec3(gx + cosf(a0) * inner_r, gy + 0.05f, gz + sinf(a0) * inner_r),
+                         vec3(gx + cosf(a1) * inner_r, gy + 0.05f, gz + sinf(a1) * inner_r),
                          cam, vp, 0, 210, 120, false);
             if (k % 2 == 0) {
                 draw_line_3d(ren,
-                             vec3(gx + cosf(a0) * outer_r, 0.0f, gz + sinf(a0) * outer_r),
-                             vec3(gx + cosf(a0) * outer_r, 6.0f, gz + sinf(a0) * outer_r),
+                             vec3(gx + cosf(a0) * outer_r, gy, gz + sinf(a0) * outer_r),
+                             vec3(gx + cosf(a0) * outer_r, gy + 6.0f, gz + sinf(a0) * outer_r),
                              cam, vp, 0, 240, 140, false);
             }
         }
 
         /* Tall sky-beam so target is visible across the battlefield */
-        draw_line_3d(ren, vec3(gx, 0.0f, gz), vec3(gx, 46.0f, gz), cam, vp, 0, 255, 180, false);
+        draw_line_3d(ren, vec3(gx, gy, gz), vec3(gx, gy + 46.0f, gz), cam, vp, 0, 255, 180, false);
 
         /* Rotating hovering octahedron */
         float spin = time_sec * 1.8f;
-        float cy = 7.5f + 0.9f * sinf(time_sec * 2.8f);
+        float cy = gy + 7.5f + 0.9f * sinf(time_sec * 2.8f);
         float dr = 2.6f;
         Vec3 top_p = vec3(gx, cy + 3.0f, gz);
         Vec3 bot_p = vec3(gx, cy - 3.0f, gz);

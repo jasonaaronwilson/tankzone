@@ -265,8 +265,9 @@ static void update_enemies(GameState *gs, float dt) {
         if (has_los && dist < 145.0f && fabsf(tdiff) < 0.16f && e->fire_cooldown <= 0.0f) {
             float muzzle_x = e->x + sinf(e->turret_yaw) * 3.4f;
             float muzzle_z = e->z + cosf(e->turret_yaw) * 3.4f;
+            float muzzle_y = world_height_at(&gs->world, muzzle_x, muzzle_z) + 2.3f;
             float shot_spd = e->is_super ? 78.0f : 62.0f;
-            spawn_shell(gs, false, muzzle_x, 2.3f, muzzle_z, e->turret_yaw, shot_spd);
+            spawn_shell(gs, false, muzzle_x, muzzle_y, muzzle_z, e->turret_yaw, shot_spd);
             e->fire_cooldown = e->is_super ? frand_range(1.5f, 2.4f) : frand_range(2.2f, 3.6f);
         }
 
@@ -332,6 +333,12 @@ static void update_shells(GameState *gs, float dt) {
                 break;
             }
 
+            if (s->y < world_height_at(&gs->world, s->x, s->z)) {
+                spawn_explosion(gs, s->x, s->y + 0.2f, s->z, 10, 12.0f);
+                s->active = false;
+                break;
+            }
+
             bool destroyed = false;
             if (world_damage_at_point(&gs->world, s->x, s->y, s->z, &destroyed)) {
                 if (destroyed) {
@@ -355,7 +362,7 @@ static void update_shells(GameState *gs, float dt) {
                         s->active = false;
                         gs->score += e->is_super ? 200 : 100;
                         if (gs->score > gs->high_score) gs->high_score = gs->score;
-                        spawn_explosion(gs, e->x, 1.8f, e->z, 28, 24.0f);
+                        spawn_explosion(gs, e->x, world_height_at(&gs->world, e->x, e->z) + 1.8f, e->z, 28, 24.0f);
                         gs->audio.sfx_explode = true;
                         break;
                     }
@@ -395,8 +402,9 @@ static void update_particles(GameState *gs, float dt) {
         p->x += p->vx * dt;
         p->y += p->vy * dt;
         p->z += p->vz * dt;
-        if (p->y < 0.1f) {
-            p->y = 0.1f;
+        float ground_y = world_height_at(&gs->world, p->x, p->z) + 0.1f;
+        if (p->y < ground_y) {
+            p->y = ground_y;
             p->vy = -p->vy * 0.45f;
             p->vx *= 0.75f;
             p->vz *= 0.75f;
@@ -489,7 +497,8 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
     if (in->fire && gs->p_fire_cd <= 0.0f) {
         float mx = gs->px + sinf(gs->pyaw) * 3.2f;
         float mz = gs->pz + cosf(gs->pyaw) * 3.2f;
-        spawn_shell(gs, true, mx, 2.2f, mz, gs->pyaw, SHELL_SPEED);
+        float my = world_height_at(&gs->world, mx, mz) + 2.2f;
+        spawn_shell(gs, true, mx, my, mz, gs->pyaw, SHELL_SPEED);
         gs->p_fire_cd = 0.42f;
         gs->p_recoil = 6.0f;
         gs->audio.sfx_shoot = true;
@@ -511,33 +520,34 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
     }
 }
 
-static Vec3 tank_pt(float tx, float tz, float yaw, float lx, float ly, float lz) {
+static Vec3 tank_pt(float tx, float ty, float tz, float yaw, float lx, float ly, float lz) {
     float c = cosf(yaw);
     float s = sinf(yaw);
-    return vec3(tx + lx * c + lz * s, ly, tz - lx * s + lz * c);
+    return vec3(tx + lx * c + lz * s, ty + ly, tz - lx * s + lz * c);
 }
 
-static void draw_enemy_tank(const EnemyTank *e, SDL_Renderer *ren, const Camera *cam, const Viewport *vp) {
+static void draw_enemy_tank(const EnemyTank *e, const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp) {
     Uint8 r = 0;
     Uint8 g = e->is_super ? 255 : 235;
     Uint8 b = e->is_super ? 140 : 60;
 
+    float ey = world_height_at(w, e->x, e->z);
     float hw = e->is_super ? 1.9f : 1.7f;
     float hl = e->is_super ? 2.6f : 2.3f;
     float hh = 1.4f;
 
     /* Hull lower & upper deck */
     Vec3 bot[4] = {
-        tank_pt(e->x, e->z, e->yaw, -hw, 0.2f, -hl),
-        tank_pt(e->x, e->z, e->yaw,  hw, 0.2f, -hl),
-        tank_pt(e->x, e->z, e->yaw,  hw, 0.2f,  hl),
-        tank_pt(e->x, e->z, e->yaw, -hw, 0.2f,  hl)
+        tank_pt(e->x, ey, e->z, e->yaw, -hw, 0.2f, -hl),
+        tank_pt(e->x, ey, e->z, e->yaw,  hw, 0.2f, -hl),
+        tank_pt(e->x, ey, e->z, e->yaw,  hw, 0.2f,  hl),
+        tank_pt(e->x, ey, e->z, e->yaw, -hw, 0.2f,  hl)
     };
     Vec3 top[4] = {
-        tank_pt(e->x, e->z, e->yaw, -hw * 0.78f, hh, -hl * 0.8f),
-        tank_pt(e->x, e->z, e->yaw,  hw * 0.78f, hh, -hl * 0.8f),
-        tank_pt(e->x, e->z, e->yaw,  hw * 0.78f, hh,  hl * 0.68f),
-        tank_pt(e->x, e->z, e->yaw, -hw * 0.78f, hh,  hl * 0.68f)
+        tank_pt(e->x, ey, e->z, e->yaw, -hw * 0.78f, hh, -hl * 0.8f),
+        tank_pt(e->x, ey, e->z, e->yaw,  hw * 0.78f, hh, -hl * 0.8f),
+        tank_pt(e->x, ey, e->z, e->yaw,  hw * 0.78f, hh,  hl * 0.68f),
+        tank_pt(e->x, ey, e->z, e->yaw, -hw * 0.78f, hh,  hl * 0.68f)
     };
 
     for (int i = 0; i < 4; i++) {
@@ -552,16 +562,16 @@ static void draw_enemy_tank(const EnemyTank *e, SDL_Renderer *ren, const Camera 
     float tl = e->is_super ? 1.35f : 1.2f;
     float th = e->is_super ? 2.65f : 2.45f;
     Vec3 tb[4] = {
-        tank_pt(e->x, e->z, e->turret_yaw, -tw, hh, -tl),
-        tank_pt(e->x, e->z, e->turret_yaw,  tw, hh, -tl),
-        tank_pt(e->x, e->z, e->turret_yaw,  tw, hh,  tl * 0.7f),
-        tank_pt(e->x, e->z, e->turret_yaw, -tw, hh,  tl * 0.7f)
+        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw, hh, -tl),
+        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw, hh, -tl),
+        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw, hh,  tl * 0.7f),
+        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw, hh,  tl * 0.7f)
     };
     Vec3 tt[4] = {
-        tank_pt(e->x, e->z, e->turret_yaw, -tw * 0.7f, th, -tl * 0.75f),
-        tank_pt(e->x, e->z, e->turret_yaw,  tw * 0.7f, th, -tl * 0.75f),
-        tank_pt(e->x, e->z, e->turret_yaw,  tw * 0.7f, th,  tl * 0.55f),
-        tank_pt(e->x, e->z, e->turret_yaw, -tw * 0.7f, th,  tl * 0.55f)
+        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw * 0.7f, th, -tl * 0.75f),
+        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw * 0.7f, th, -tl * 0.75f),
+        tank_pt(e->x, ey, e->z, e->turret_yaw,  tw * 0.7f, th,  tl * 0.55f),
+        tank_pt(e->x, ey, e->z, e->turret_yaw, -tw * 0.7f, th,  tl * 0.55f)
     };
     for (int i = 0; i < 4; i++) {
         int j = (i + 1) % 4;
@@ -572,8 +582,8 @@ static void draw_enemy_tank(const EnemyTank *e, SDL_Renderer *ren, const Camera 
 
     /* Cannon barrel */
     float barrel_y = (hh + th) * 0.52f;
-    Vec3 b_base = tank_pt(e->x, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f);
-    Vec3 b_tip  = tank_pt(e->x, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f + 2.4f);
+    Vec3 b_base = tank_pt(e->x, ey, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f);
+    Vec3 b_tip  = tank_pt(e->x, ey, e->z, e->turret_yaw, 0.0f, barrel_y, tl * 0.5f + 2.4f);
     draw_line_3d(ren, b_base, b_tip, cam, vp, 0, 255, 110, true);
 }
 
@@ -753,10 +763,15 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
 
     Camera cam;
     cam.x = gs->px;
-    cam.y = 2.5f;
+    cam.y = world_height_at(&gs->world, gs->px, gs->pz) + 2.5f;
     cam.z = gs->pz;
     cam.yaw = gs->pyaw;
-    cam.pitch_offset = gs->p_recoil;
+    float h_ahead = world_height_at(&gs->world, gs->px + sinf(gs->pyaw) * 3.0f, gs->pz + cosf(gs->pyaw) * 3.0f);
+    float h_behind = world_height_at(&gs->world, gs->px - sinf(gs->pyaw) * 3.0f, gs->pz - cosf(gs->pyaw) * 3.0f);
+    float slope_pitch = (h_ahead - h_behind) * 18.0f;
+    if (slope_pitch > 45.0f) slope_pitch = 45.0f;
+    if (slope_pitch < -45.0f) slope_pitch = -45.0f;
+    cam.pitch_offset = gs->p_recoil + slope_pitch;
 
     if (gs->p_hit_timer > 0.0f) {
         cam.pitch_offset += sinf(gs->total_time * 55.0f) * 8.0f * gs->p_hit_timer;
@@ -768,7 +783,7 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     /* Enemy Tanks */
     for (int i = 0; i < MAX_ENEMIES; i++) {
         if (gs->enemies[i].active) {
-            draw_enemy_tank(&gs->enemies[i], ren, &cam, vp);
+            draw_enemy_tank(&gs->enemies[i], &gs->world, ren, &cam, vp);
         }
     }
 

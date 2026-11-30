@@ -30,6 +30,7 @@ typedef enum {
 
 typedef struct {
     float x, z;
+    float base_y;
     float height;
     float radius;
     float yaw;
@@ -38,6 +39,7 @@ typedef struct {
 
 typedef struct {
     float x, z;
+    float base_y;
     float hx, hz;
     float height;
     float yaw;
@@ -48,6 +50,7 @@ typedef struct {
 
 typedef struct {
     float cx, cz;
+    float water_y;
     float bound_r;
     int num_verts;
     float vx[MAX_LAKE_VERTS];
@@ -57,6 +60,7 @@ typedef struct {
 typedef struct {
     int num_pts;
     float px[MAX_FENCE_PTS];
+    float py[MAX_FENCE_PTS];
     float pz[MAX_FENCE_PTS];
     float height;
     int seg_hp[MAX_FENCE_PTS - 1];
@@ -68,6 +72,7 @@ typedef struct {
 
     float spawn_x, spawn_z, spawn_yaw;
     float goal_x, goal_z;
+    float terrain_phase[4];
 
     int num_lakes;
     Lake lakes[MAX_LAKES];
@@ -90,6 +95,7 @@ void world_generate(World *w, int board_num, unsigned int seed);
 void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec);
 
 /* Collision & spatial queries */
+float world_height_at(const World *w, float x, float z);
 bool world_is_point_blocked_for_tank(const World *w, float x, float z, float radius);
 void world_resolve_tank_collision(const World *w, float *x, float *z, float radius);
 bool world_point_hits_building(const World *w, float x, float y, float z);
