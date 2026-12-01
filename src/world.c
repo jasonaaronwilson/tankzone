@@ -271,11 +271,20 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
 }
 
 static float raw_terrain_height(const World *w, float x, float z) {
-    float h = 7.5f
-        + 4.5f * sinf(x * 0.036f + w->terrain_phase[0]) * cosf(z * 0.034f + w->terrain_phase[1])
+    /* Attenuate elevation along the main spawn->goal corridor; keep full hills off to the sides */
+    float cx, cz;
+    closest_point_on_seg(x, z, w->spawn_x, w->spawn_z, w->goal_x, w->goal_z, &cx, &cz);
+    float perp_d = sqrtf(dist_sq(x, z, cx, cz));
+    float t_lat = (perp_d - 55.0f) / 95.0f;
+    if (t_lat < 0.0f) t_lat = 0.0f;
+    if (t_lat > 1.0f) t_lat = 1.0f;
+    float s = t_lat * t_lat * (3.0f - 2.0f * t_lat);
+    float amp = 0.35f + 0.65f * s;
+
+    float wave = 4.5f * sinf(x * 0.036f + w->terrain_phase[0]) * cosf(z * 0.034f + w->terrain_phase[1])
         + 2.4f * sinf((x + z) * 0.048f + w->terrain_phase[2])
         + 1.4f * cosf((x - z) * 0.064f + w->terrain_phase[3]);
-    return h;
+    return 7.5f + amp * wave;
 }
 
 float world_height_at(const World *w, float x, float z) {
