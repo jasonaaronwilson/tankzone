@@ -20,7 +20,7 @@ typedef enum {
     BLDG_COTTAGE = 0,
     BLDG_COLONIAL,
     BLDG_BARN,
-    BLDG_AFRAME
+    BLDG_BRICK
 } BuildingType;
 
 typedef enum {

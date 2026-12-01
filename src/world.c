@@ -634,8 +634,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
             b->height = rng_float(11.5f, 15.5f);
         } else if (b->type == BLDG_BARN) {
             b->height = rng_float(9.0f, 12.5f);
-        } else { /* BLDG_AFRAME */
-            b->height = rng_float(9.5f, 14.0f);
+        } else { /* BLDG_BRICK */
+            b->height = rng_float(9.5f, 13.5f);
         }
     }
 
@@ -1008,56 +1008,106 @@ static void draw_house_colonial(SDL_Renderer *ren, const Building *b,
     draw_window(ren, b, FACE_LEFT,   swu, y2, 0.75f, 0.85f, true, cam, vp);
 }
 
-/* Style 3: Alpine A-Frame Cabin with front deck railing, triangular glass & chimney */
-static void draw_house_aframe(SDL_Renderer *ren, const Building *b,
-                              const Camera *cam, const Viewport *vp) {
-    float deck_h = 1.1f;
-    float ex = b->hx * 1.06f;
-    float ez = b->hz * 1.02f;
+static void draw_brick_wall(SDL_Renderer *ren, const Building *b, WallFace face,
+                            float half_w, float wall_h, bool has_door, float door_hw, float door_h,
+                            float win_u, float win_y, float win_hw, float win_hh,
+                            const Camera *cam, const Viewport *vp) {
+    float course_h = 0.72f;
+    float brick_w = 1.45f;
+    int rows = (int)(wall_h / course_h);
+    if (rows < 4) rows = 4;
+    if (rows > 12) rows = 12;
+    float dy = wall_h / (float)rows;
 
-    /* Main steep A-frame roof slopes from ground to ridge */
-    Vec3 ridge_f = bldg_pt(b, 0.0f, b->height,  ez);
-    Vec3 ridge_b = bldg_pt(b, 0.0f, b->height, -ez);
-    Vec3 base_fl = bldg_pt(b, -ex, 0.0f,  ez);
-    Vec3 base_fr = bldg_pt(b,  ex, 0.0f,  ez);
-    Vec3 base_bl = bldg_pt(b, -ex, 0.0f, -ez);
-    Vec3 base_br = bldg_pt(b,  ex, 0.0f, -ez);
+    for (int r = 0; r < rows; r++) {
+        float y0 = (float)r * dy;
+        float y1 = y0 + dy;
+        if (r > 0) {
+            /* Horizontal mortar course line */
+            draw_line_3d(ren, face_pt(b, face, -half_w, y0, 0.0f),
+                         face_pt(b, face, half_w, y0, 0.0f), cam, vp, 0, 135, 45, true);
+        }
 
-    draw_line_3d(ren, ridge_f, ridge_b, cam, vp, 0, 255, 95, true);
-    draw_line_3d(ren, base_fl, base_bl, cam, vp, 0, 235, 80, true);
-    draw_line_3d(ren, base_fr, base_br, cam, vp, 0, 235, 80, true);
-    draw_line_3d(ren, base_fl, ridge_f, cam, vp, 0, 250, 85, true);
-    draw_line_3d(ren, base_fr, ridge_f, cam, vp, 0, 250, 85, true);
-    draw_line_3d(ren, base_bl, ridge_b, cam, vp, 0, 250, 85, true);
-    draw_line_3d(ren, base_br, ridge_b, cam, vp, 0, 250, 85, true);
+        /* Staggered vertical brick joints for running bond */
+        float offset = (r % 2 == 0) ? 0.0f : (brick_w * 0.5f);
+        for (float u = -half_w + brick_w * 0.5f + offset; u < half_w - 0.15f; u += brick_w) {
+            float ym = 0.5f * (y0 + y1);
+            if (has_door && fabsf(u) < door_hw && ym < door_h) continue;
+            if (fabsf(ym - win_y) < win_hh &&
+                (fabsf(u - win_u) < win_hw || fabsf(u + win_u) < win_hw)) {
+                continue;
+            }
+            draw_line_3d(ren, face_pt(b, face, u, y0, 0.0f),
+                         face_pt(b, face, u, y1, 0.0f), cam, vp, 0, 155, 50, true);
+        }
+    }
+}
 
-    /* Horizontal loft beam & triangular upper glass on front & back */
-    float loft_y = b->height * 0.44f;
-    float loft_x = ex * (1.0f - 0.44f);
-    draw_line_3d(ren, bldg_pt(b, -loft_x, loft_y,  ez), bldg_pt(b, loft_x, loft_y,  ez), cam, vp, 0, 195, 70, true);
-    draw_line_3d(ren, bldg_pt(b, -loft_x, loft_y, -ez), bldg_pt(b, loft_x, loft_y, -ez), cam, vp, 0, 195, 70, true);
-    draw_line_3d(ren, bldg_pt(b, 0.0f, loft_y,  ez), ridge_f, cam, vp, 0, 145, 55, true);
-    draw_line_3d(ren, bldg_pt(b, 0.0f, loft_y, -ez), ridge_b, cam, vp, 0, 145, 55, true);
+/* Style 3: Intricate Brick House with running-bond brickwork, brick chimney, sills & lintels */
+static void draw_house_brick(SDL_Renderer *ren, const Building *b,
+                             const Camera *cam, const Viewport *vp) {
+    float wall_h = b->height * 0.65f;
+    draw_wire_box(ren, b, b->hx, b->hz, 0.0f, wall_h, cam, vp, 0, 250, 85);
 
-    /* Front door & flanking ground-level windows */
-    draw_door(ren, b, FACE_FRONT, 0.0f, 1.7f, fminf(loft_y * 0.78f, 3.3f), cam, vp);
-    draw_window(ren, b, FACE_FRONT, -loft_x * 0.65f, loft_y * 0.46f, 0.65f, 0.7f, true, cam, vp);
-    draw_window(ren, b, FACE_FRONT,  loft_x * 0.65f, loft_y * 0.46f, 0.65f, 0.7f, true, cam, vp);
+    /* Gable roof with overhanging eaves and ridge rafters */
+    float ex = b->hx * 1.08f;
+    float ez = b->hz * 1.06f;
+    Vec3 r0 = bldg_pt(b, 0.0f, b->height, -ez);
+    Vec3 r1 = bldg_pt(b, 0.0f, b->height,  ez);
+    Vec3 e[4] = {
+        bldg_pt(b, -ex, wall_h * 0.96f, -ez), bldg_pt(b,  ex, wall_h * 0.96f, -ez),
+        bldg_pt(b,  ex, wall_h * 0.96f,  ez), bldg_pt(b, -ex, wall_h * 0.96f,  ez)
+    };
+    draw_line_3d(ren, r0, r1, cam, vp, 0, 255, 95, true);
+    draw_line_3d(ren, e[0], e[3], cam, vp, 0, 225, 75, true);
+    draw_line_3d(ren, e[1], e[2], cam, vp, 0, 225, 75, true);
+    draw_line_3d(ren, e[0], r0, cam, vp, 0, 240, 80, true);
+    draw_line_3d(ren, e[1], r0, cam, vp, 0, 240, 80, true);
+    draw_line_3d(ren, e[3], r1, cam, vp, 0, 240, 80, true);
+    draw_line_3d(ren, e[2], r1, cam, vp, 0, 240, 80, true);
 
-    /* Front timber deck with railing */
-    float dz = ez + 1.8f;
-    Vec3 d0 = bldg_pt(b, -ex * 0.85f, deck_h, ez);
-    Vec3 d1 = bldg_pt(b, -ex * 0.85f, deck_h, dz);
-    Vec3 d2 = bldg_pt(b,  ex * 0.85f, deck_h, dz);
-    Vec3 d3 = bldg_pt(b,  ex * 0.85f, deck_h, ez);
-    draw_line_3d(ren, d0, d1, cam, vp, 0, 180, 65, true);
-    draw_line_3d(ren, d1, d2, cam, vp, 0, 180, 65, true);
-    draw_line_3d(ren, d2, d3, cam, vp, 0, 180, 65, true);
-    draw_line_3d(ren, bldg_pt(b, -ex * 0.85f, 0.0f, dz), d1, cam, vp, 0, 160, 55, true);
-    draw_line_3d(ren, bldg_pt(b,  ex * 0.85f, 0.0f, dz), d2, cam, vp, 0, 160, 55, true);
+    /* Brick chimney with mortar bands */
+    float ch_x = b->hx * 0.48f, ch_z = -b->hz * 0.32f;
+    float ch_y0 = wall_h + (b->height - wall_h) * 0.35f;
+    float ch_y1 = b->height + 1.5f;
+    draw_chimney(ren, b, ch_x, ch_z, ch_y0, ch_y1, 0.65f, cam, vp);
+    for (float cy = ch_y0 + 0.55f; cy < ch_y1 - 0.2f; cy += 0.55f) {
+        draw_line_3d(ren, bldg_pt(b, ch_x - 0.65f, cy, ch_z - 0.65f),
+                     bldg_pt(b, ch_x + 0.65f, cy, ch_z - 0.65f), cam, vp, 0, 155, 50, true);
+        draw_line_3d(ren, bldg_pt(b, ch_x - 0.65f, cy, ch_z + 0.65f),
+                     bldg_pt(b, ch_x + 0.65f, cy, ch_z + 0.65f), cam, vp, 0, 155, 50, true);
+    }
 
-    /* Chimney */
-    draw_chimney(ren, b, ex * 0.38f, -ez * 0.35f, b->height * 0.58f, b->height + 1.3f, 0.5f, cam, vp);
+    /* Doors & multi-pane windows with lintels/sills */
+    float door_h = fminf(wall_h * 0.62f, 3.4f);
+    float door_hw = 0.9f;
+    draw_door(ren, b, FACE_FRONT, 0.0f, door_hw * 2.0f, door_h, cam, vp);
+    draw_door(ren, b, FACE_BACK,  0.0f, door_hw * 1.8f, door_h, cam, vp);
+
+    float win_y = wall_h * 0.54f;
+    float win_hw = 0.85f, win_hh = 0.85f;
+    float wu = b->hx * 0.56f;
+    float swu = b->hz * 0.48f;
+    draw_window(ren, b, FACE_FRONT, -wu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_FRONT,  wu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_BACK,  -wu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_BACK,   wu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_RIGHT, -swu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_RIGHT,  swu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_LEFT,  -swu, win_y, win_hw, win_hh, true, cam, vp);
+    draw_window(ren, b, FACE_LEFT,   swu, win_y, win_hw, win_hh, true, cam, vp);
+
+    /* Individual running-bond bricks on all 4 walls when within 145 units */
+    if (dist_sq(b->x, b->z, cam->x, cam->z) < 145.0f * 145.0f) {
+        draw_brick_wall(ren, b, FACE_FRONT, b->hx, wall_h, true, door_hw, door_h,
+                        wu, win_y, win_hw, win_hh, cam, vp);
+        draw_brick_wall(ren, b, FACE_BACK, b->hx, wall_h, true, door_hw * 0.9f, door_h,
+                        wu, win_y, win_hw, win_hh, cam, vp);
+        draw_brick_wall(ren, b, FACE_RIGHT, b->hz, wall_h, false, 0.0f, 0.0f,
+                        swu, win_y, win_hw, win_hh, cam, vp);
+        draw_brick_wall(ren, b, FACE_LEFT, b->hz, wall_h, false, 0.0f, 0.0f,
+                        swu, win_y, win_hw, win_hh, cam, vp);
+    }
 }
 
 /* Style 4: Gambrel-Roof Farmhouse / Barn with X-braced double doors & loft window */
@@ -1527,7 +1577,7 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         case BLDG_COTTAGE:  draw_house_cottage(ren, b, cam, vp); break;
         case BLDG_COLONIAL: draw_house_colonial(ren, b, cam, vp); break;
         case BLDG_BARN:     draw_house_barn(ren, b, cam, vp); break;
-        case BLDG_AFRAME:   draw_house_aframe(ren, b, cam, vp); break;
+        case BLDG_BRICK:    draw_house_brick(ren, b, cam, vp); break;
         }
 
         /* Visible structural damage cracks & fallen debris when hit */
