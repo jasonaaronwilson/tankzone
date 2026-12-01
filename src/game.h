@@ -7,7 +7,7 @@
 #include <stdbool.h>
 
 #define MAX_ENEMIES 24
-#define MAX_SHELLS 64
+#define MAX_SHELLS 96
 #define MAX_PARTICLES 240
 
 typedef enum {

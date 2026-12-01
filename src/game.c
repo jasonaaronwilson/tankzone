@@ -17,7 +17,7 @@
 #define HELI_TURN_SPEED 1.55f
 #define HELI_HOVER_ALT 22.0f
 #define SHELL_SPEED 115.0f
-#define MG_SPEED 148.0f
+#define MG_SPEED 195.0f
 #define ROCKET_SPEED 128.0f
 
 static float wrap_angle(float a) {
@@ -410,7 +410,7 @@ static void update_shells(GameState *gs, float dt) {
         }
 
         /* Sub-step for accurate hit detection */
-        int steps = 4;
+        int steps = 5;
         float sub_dt = dt / (float)steps;
         for (int st = 0; st < steps && s->active; st++) {
             s->x += s->vx * sub_dt;
@@ -851,7 +851,7 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
             float mz = gs->pz + cosf(gs->pyaw) * 2.4f + rz;
             float my = gs->p_alt - 0.8f;
             spawn_shell(gs, true, SHELL_MG, 1, mx, my, mz, aim_yaw, aim_vy, MG_SPEED);
-            gs->p_fire_cd = 0.095f;
+            gs->p_fire_cd = 0.052f;
             gs->p_recoil = 1.5f;
             gs->audio.sfx_shoot = true;
         }
