@@ -471,6 +471,179 @@ static void update_particles(GameState *gs, float dt) {
     }
 }
 
+static void spawn_volcano_ejecta(GameState *gs, int count) {
+    int spawned = 0;
+    for (int i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+        if (!gs->particles[i].active) {
+            Particle *p = &gs->particles[i];
+            p->active = true;
+            float ang = frand_range(0.0f, 6.283185f);
+            float rad = frand_range(0.0f, 5.5f);
+            p->x = cosf(ang) * rad;
+            p->z = sinf(ang) * rad;
+            p->y = 24.5f;
+            float out_spd = frand_range(4.0f, 22.0f);
+            p->vx = cosf(ang) * out_spd;
+            p->vz = sinf(ang) * out_spd;
+            p->vy = frand_range(18.0f, 40.0f);
+            p->rx = frand_range(-1.6f, 1.6f);
+            p->ry = frand_range(1.2f, 2.8f);
+            p->rz = frand_range(-1.6f, 1.6f);
+            p->max_life = frand_range(1.6f, 3.2f);
+            p->life = p->max_life;
+            spawned++;
+        }
+    }
+}
+
+static void update_volcano_screensaver(GameState *gs, float dt) {
+    gs->state_timer += dt;
+    /* Continuous erupting lava bombs & sparks */
+    if (rand() % 100 < 75) {
+        spawn_volcano_ejecta(gs, 3);
+    }
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        Particle *p = &gs->particles[i];
+        if (!p->active) continue;
+        p->life -= dt;
+        if (p->life <= 0.0f) {
+            p->active = false;
+            continue;
+        }
+        p->vy -= 18.0f * dt;
+        p->x += p->vx * dt;
+        p->y += p->vy * dt;
+        p->z += p->vz * dt;
+        float r = sqrtf(p->x * p->x + p->z * p->z);
+        float slope_y = (r < 46.0f) ? (26.0f * (1.0f - (r - 8.5f) / 37.5f)) : 0.0f;
+        if (slope_y < 0.0f) slope_y = 0.0f;
+        if (r < 8.5f) slope_y = 21.5f;
+        if (p->y < slope_y + 0.2f) {
+            p->y = slope_y + 0.2f;
+            p->vy = -p->vy * 0.35f;
+            p->vx *= 0.85f;
+            p->vz *= 0.85f;
+        }
+    }
+}
+
+static Vec3 volcano_pt(int ring, int seg, int num_segs) {
+    /* Rings 0..7 from base (r=48, y=0) to crater rim (r=9, y=26), ring 8 = inner crater */
+    static const float r_tab[9] = {48.0f, 39.0f, 31.0f, 24.5f, 19.0f, 14.5f, 11.2f, 9.0f, 4.2f};
+    static const float y_tab[9] = {0.0f,  2.8f,  6.2f,  10.2f, 14.5f, 18.8f, 22.8f, 26.2f, 21.0f};
+    float ang = (float)seg * (6.2831853f / (float)num_segs);
+    float ridge = (ring < 8)
+        ? (1.0f + 0.14f * sinf(ang * 5.0f + (float)ring * 0.7f) + 0.08f * cosf(ang * 9.0f - (float)ring * 1.1f))
+        : 1.0f;
+    float r = r_tab[ring] * ridge;
+    float y = y_tab[ring] + ((ring > 0 && ring < 8) ? (0.8f * sinf(ang * 6.0f + (float)ring)) : 0.0f);
+    return vec3(cosf(ang) * r, y, sinf(ang) * r);
+}
+
+static void draw_volcano_screensaver(const GameState *gs, SDL_Renderer *ren, const Viewport *vp) {
+    float t = gs->total_time;
+    float orbit_yaw = t * 0.22f;
+    float orbit_r = 82.0f + 8.0f * sinf(t * 0.18f);
+
+    Camera cam;
+    cam.x = -sinf(orbit_yaw) * orbit_r;
+    cam.z = -cosf(orbit_yaw) * orbit_r;
+    cam.y = 21.0f + 5.0f * sinf(t * 0.31f);
+    cam.yaw = orbit_yaw;
+    cam.pitch_offset = -18.0f;
+    cam.roll = 0.0f;
+
+    /* 1. Night horizon & twinkling wireframe stars */
+    int hy = (int)(vp->horizon_y + cam.pitch_offset);
+    SDL_SetRenderDrawColor(ren, 0, 55, 18, 255);
+    SDL_RenderDrawLine(ren, 0, hy, vp->width, hy);
+
+    for (int i = 0; i < 36; i++) {
+        float ang = (float)i * 2.39996f;
+        float sy = 22.0f + (float)(i % 7) * 5.5f;
+        Vec3 st = vec3(cosf(ang) * 190.0f, sy, sinf(ang) * 190.0f);
+        float tw = 0.45f + 0.55f * fabsf(sinf(t * 2.5f + (float)i));
+        Uint8 g = (Uint8)(160.0f * tw);
+        draw_line_3d(ren, st, vec3(st.x, st.y + 0.6f, st.z), &cam, vp, 0, g, (Uint8)(g / 2), false);
+    }
+
+    /* 2. Ground plain wireframe grid around the volcano */
+    for (float g = -90.0f; g <= 90.0f; g += 18.0f) {
+        draw_line_3d(ren, vec3(g, 0.0f, -90.0f), vec3(g, 0.0f, 90.0f), &cam, vp, 0, 42, 14, true);
+        draw_line_3d(ren, vec3(-90.0f, 0.0f, g), vec3(90.0f, 0.0f, g), &cam, vp, 0, 42, 14, true);
+    }
+
+    /* 3. High-detail 24x9 3D Volcano Cone & Crater Mesh (384+ segments) */
+    const int num_segs = 24;
+    for (int ring = 0; ring < 8; ring++) {
+        Uint8 gr = (Uint8)(135 + ring * 14);
+        Uint8 bl = (Uint8)(40 + ring * 6);
+        for (int seg = 0; seg < num_segs; seg++) {
+            int seg_n = (seg + 1) % num_segs;
+            Vec3 a = volcano_pt(ring, seg, num_segs);
+            Vec3 b = volcano_pt(ring, seg_n, num_segs);
+            Vec3 c = volcano_pt(ring + 1, seg, num_segs);
+            draw_line_3d(ren, a, b, &cam, vp, 0, gr, bl, true);
+            draw_line_3d(ren, a, c, &cam, vp, 0, gr, bl, true);
+        }
+    }
+    /* Inner crater glow ring */
+    for (int seg = 0; seg < num_segs; seg++) {
+        int seg_n = (seg + 1) % num_segs;
+        Vec3 a = volcano_pt(8, seg, num_segs);
+        Vec3 b = volcano_pt(8, seg_n, num_segs);
+        draw_line_3d(ren, a, b, &cam, vp, 0, 255, 160, false);
+    }
+
+    /* 4. 5 Flowing Lava Channels down the volcano flanks */
+    static const int lava_segs[5] = {2, 7, 12, 16, 21};
+    for (int ch = 0; ch < 5; ch++) {
+        int seg = lava_segs[ch];
+        for (int ring = 7; ring >= 1; ring--) {
+            Vec3 top = volcano_pt(ring, seg, num_segs);
+            Vec3 bot = volcano_pt(ring - 1, (seg + ((ring % 2 == 0) ? 0 : 1)) % num_segs, num_segs);
+            top.y += 0.25f;
+            bot.y += 0.25f;
+            float pulse = fmodf(t * 1.4f + (float)ch * 0.27f + (float)(7 - ring) * 0.16f, 1.0f);
+            Uint8 gb = (pulse < 0.45f) ? 255 : 175;
+            Uint8 bb = (pulse < 0.45f) ? 185 : 85;
+            draw_line_3d(ren, top, bot, &cam, vp, 0, gb, bb, false);
+        }
+    }
+
+    /* 5. Rising billowing wireframe smoke plume above crater */
+    for (int puff = 0; puff < 7; puff++) {
+        float phase = fmodf(t * 0.28f + (float)puff / 7.0f, 1.0f);
+        float py = 27.0f + phase * 42.0f;
+        float pr = 5.0f + phase * 18.0f;
+        float drift_x = sinf(t * 0.6f + phase * 3.0f) * (2.0f + phase * 8.0f);
+        float drift_z = cosf(t * 0.5f + phase * 2.5f) * (2.0f + phase * 6.0f);
+        Uint8 gr = (Uint8)(190.0f * (1.0f - phase * 0.75f));
+        Uint8 bl = (Uint8)(70.0f * (1.0f - phase * 0.75f));
+        for (int k = 0; k < 10; k++) {
+            float a0 = t * 0.4f + (float)k * (6.2831853f / 10.0f);
+            float a1 = t * 0.4f + (float)(k + 1) * (6.2831853f / 10.0f);
+            Vec3 p0 = vec3(drift_x + cosf(a0) * pr, py + sinf(a0 * 2.0f) * 1.2f, drift_z + sinf(a0) * pr);
+            Vec3 p1 = vec3(drift_x + cosf(a1) * pr, py + sinf(a1 * 2.0f) * 1.2f, drift_z + sinf(a1) * pr);
+            draw_line_3d(ren, p0, p1, &cam, vp, 0, gr, bl, false);
+        }
+    }
+
+    /* 6. Erupting lava bombs & sparks */
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        const Particle *p = &gs->particles[i];
+        if (!p->active) continue;
+        float fade = p->life / p->max_life;
+        Uint8 g = (Uint8)(255.0f * fade);
+        Uint8 b = (Uint8)(180.0f * fade);
+        Vec3 head = vec3(p->x, p->y, p->z);
+        Vec3 tail = vec3(p->x - p->vx * 0.06f, p->y - p->vy * 0.06f, p->z - p->vz * 0.06f);
+        draw_line_3d(ren, tail, head, &cam, vp, 0, g, b, false);
+    }
+
+    vfont_draw(ren, 20, vp->height - 28, 12.0f, "TANKZONE SCREENSAVER  -  PRESS ANY KEY", 0, 150, 55);
+}
+
 void game_update(GameState *gs, const PlayerInput *in, float dt) {
     if (dt > 0.05f) dt = 0.05f;
     gs->total_time += dt;
@@ -482,11 +655,34 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
 
     if (gs->mode == STATE_TITLE) {
         gs->pyaw += 0.18f * dt;
+        gs->state_timer += dt;
         if (in->mode_toggle_pressed) {
             gs->vehicle = (gs->vehicle == VEH_TANK) ? VEH_HELI : VEH_TANK;
+            gs->state_timer = 0.0f;
+        }
+        if (in->new_board_pressed || fabsf(in->forward) > 0.2f || fabsf(in->turn) > 0.2f) {
+            gs->state_timer = 0.0f;
         }
         if (in->fire || in->alt_fire || in->start_pressed) {
             game_start_new(gs);
+            return;
+        }
+        if (gs->state_timer >= 30.0f) {
+            gs->mode = STATE_SCREENSAVER;
+            gs->state_timer = 0.0f;
+            memset(gs->particles, 0, sizeof(gs->particles));
+            spawn_volcano_ejecta(gs, 24);
+        }
+        return;
+    }
+
+    if (gs->mode == STATE_SCREENSAVER) {
+        update_volcano_screensaver(gs, dt);
+        if (in->fire || in->alt_fire || in->start_pressed || in->mode_toggle_pressed ||
+            in->new_board_pressed || fabsf(in->forward) > 0.2f || fabsf(in->turn) > 0.2f) {
+            gs->mode = STATE_TITLE;
+            gs->state_timer = 0.0f;
+            memset(gs->particles, 0, sizeof(gs->particles));
         }
         return;
     }
@@ -1010,6 +1206,11 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     /* Pure black vector background */
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
+
+    if (gs->mode == STATE_SCREENSAVER) {
+        draw_volcano_screensaver(gs, ren, vp);
+        return;
+    }
 
     Camera cam;
     cam.x = gs->px;

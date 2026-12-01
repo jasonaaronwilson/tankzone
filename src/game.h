@@ -8,10 +8,11 @@
 
 #define MAX_ENEMIES 24
 #define MAX_SHELLS 64
-#define MAX_PARTICLES 160
+#define MAX_PARTICLES 240
 
 typedef enum {
     STATE_TITLE = 0,
+    STATE_SCREENSAVER,
     STATE_PLAYING,
     STATE_WAVE_CLEAR,
     STATE_PAUSED,
