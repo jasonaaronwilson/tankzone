@@ -52,6 +52,7 @@ typedef struct {
     bool is_super;
     EnemyRole role;
     float x, z;
+    float vx, vz;
     float yaw;
     float turret_yaw;
     float fire_cooldown;

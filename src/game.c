@@ -251,11 +251,22 @@ static int find_auto_target(const GameState *gs, float max_deg, float proj_speed
 
         best_dist2 = d2;
         best_idx = i;
-        if (out_yaw) *out_yaw = yaw_to;
+
+        /* Predictive target leading (2-iteration intercept) */
+        float spd = (proj_speed > 1.0f) ? proj_speed : SHELL_SPEED;
+        float d = sqrtf(d2);
+        float flight_t = d / spd;
+        float lead_x = e->x + e->vx * flight_t;
+        float lead_z = e->z + e->vz * flight_t;
+        float d_lead = sqrtf((lead_x - gs->px) * (lead_x - gs->px) +
+                             (lead_z - gs->pz) * (lead_z - gs->pz));
+        flight_t = d_lead / spd;
+        lead_x = e->x + e->vx * flight_t;
+        lead_z = e->z + e->vz * flight_t;
+
+        if (out_yaw) *out_yaw = atan2f(lead_x - gs->px, lead_z - gs->pz);
         if (out_vy) {
-            float d = sqrtf(d2);
-            float flight_t = d / (proj_speed > 1.0f ? proj_speed : SHELL_SPEED);
-            float target_y = world_height_at(&gs->world, e->x, e->z) + 1.5f;
+            float target_y = world_height_at(&gs->world, lead_x, lead_z) + 1.5f;
             *out_vy = (target_y - my) / (flight_t > 0.02f ? flight_t : 0.02f);
         }
     }
@@ -327,8 +338,10 @@ static void update_enemies(GameState *gs, float dt) {
 
         /* Move forward */
         float move_spd = (fabsf(yaw_diff) < 1.0f) ? e->speed : e->speed * 0.45f;
-        e->x += sinf(e->yaw) * move_spd * dt;
-        e->z += cosf(e->yaw) * move_spd * dt;
+        e->vx = sinf(e->yaw) * move_spd;
+        e->vz = cosf(e->yaw) * move_spd;
+        e->x += e->vx * dt;
+        e->z += e->vz * dt;
         e->tread_phase += move_spd * dt;
         world_resolve_tank_collision(&gs->world, &e->x, &e->z, TANK_RADIUS);
 
