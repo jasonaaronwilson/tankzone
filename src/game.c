@@ -8,9 +8,9 @@
 
 #define TANK_RADIUS 2.6f
 #define PLAYER_SPEED 26.0f
-#define PLAYER_TURN_SPEED 1.85f
+#define PLAYER_TURN_SPEED 1.35f
 #define HELI_SPEED 38.0f
-#define HELI_TURN_SPEED 2.25f
+#define HELI_TURN_SPEED 1.55f
 #define HELI_HOVER_ALT 22.0f
 #define SHELL_SPEED 115.0f
 #define MG_SPEED 148.0f
@@ -746,9 +746,13 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
         if (gs->p_recoil < 0.0f) gs->p_recoil = 0.0f;
     }
 
+    /* Smooth turn ramp-up so D-pad/keyboard taps give fine aim control */
+    float turn_accel = (fabsf(in->turn) > 0.05f) ? 4.8f : 14.0f;
+    gs->p_turn_rate += (in->turn - gs->p_turn_rate) * fminf(1.0f, turn_accel * dt);
+
     /* Player movement & weapons by vehicle mode */
     if (gs->vehicle == VEH_TANK) {
-        gs->pyaw = wrap_angle(gs->pyaw + in->turn * PLAYER_TURN_SPEED * dt);
+        gs->pyaw = wrap_angle(gs->pyaw + gs->p_turn_rate * PLAYER_TURN_SPEED * dt);
         float move_speed = in->forward * PLAYER_SPEED;
         gs->px += sinf(gs->pyaw) * move_speed * dt;
         gs->pz += cosf(gs->pyaw) * move_speed * dt;
@@ -770,7 +774,7 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
             gs->audio.sfx_shoot = true;
         }
     } else { /* VEH_HELI */
-        gs->pyaw = wrap_angle(gs->pyaw + in->turn * HELI_TURN_SPEED * dt);
+        gs->pyaw = wrap_angle(gs->pyaw + gs->p_turn_rate * HELI_TURN_SPEED * dt);
         float move_speed = in->forward * HELI_SPEED;
         gs->px += sinf(gs->pyaw) * move_speed * dt;
         gs->pz += cosf(gs->pyaw) * move_speed * dt;
@@ -1034,6 +1038,26 @@ static void draw_mini_tank_icon(SDL_Renderer *ren, int x, int y) {
     SDL_RenderDrawLine(ren, x + 7, y - 2, x + 13, y - 2);
     SDL_RenderDrawLine(ren, x + 13, y - 2, x + 14, y + 2);
     SDL_RenderDrawLine(ren, x + 13, y, x + 22, y);
+}
+
+static void draw_mini_heli_icon(SDL_Renderer *ren, int x, int y) {
+    SDL_SetRenderDrawColor(ren, 0, 255, 160, 255);
+    /* Main rotor + mast */
+    SDL_RenderDrawLine(ren, x + 2, y - 4, x + 22, y - 4);
+    SDL_RenderDrawLine(ren, x + 12, y - 4, x + 12, y - 1);
+    /* Cabin */
+    SDL_RenderDrawLine(ren, x + 8, y - 1, x + 16, y - 1);
+    SDL_RenderDrawLine(ren, x + 16, y - 1, x + 19, y + 2);
+    SDL_RenderDrawLine(ren, x + 19, y + 2, x + 16, y + 4);
+    SDL_RenderDrawLine(ren, x + 16, y + 4, x + 8, y + 4);
+    SDL_RenderDrawLine(ren, x + 8, y + 4, x + 8, y - 1);
+    /* Tail boom + tail rotor */
+    SDL_RenderDrawLine(ren, x + 8, y + 1, x, y + 1);
+    SDL_RenderDrawLine(ren, x, y - 2, x, y + 3);
+    /* Landing skids */
+    SDL_RenderDrawLine(ren, x + 7, y + 6, x + 18, y + 6);
+    SDL_RenderDrawLine(ren, x + 10, y + 4, x + 10, y + 6);
+    SDL_RenderDrawLine(ren, x + 15, y + 4, x + 15, y + 6);
 }
 
 static void draw_radar(const GameState *gs, SDL_Renderer *ren, const Viewport *vp) {
@@ -1311,7 +1335,11 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     vfont_draw(ren, vp->width - 175, 18, 14.0f,
                (gs->vehicle == VEH_HELI) ? "CHOPPERS" : "TANKS", 0, 200, 70);
     for (int i = 0; i < gs->lives && i < 5; i++) {
-        draw_mini_tank_icon(ren, vp->width - 175 + i * 32, 42);
+        if (gs->vehicle == VEH_HELI) {
+            draw_mini_heli_icon(ren, vp->width - 175 + i * 32, 42);
+        } else {
+            draw_mini_tank_icon(ren, vp->width - 175 + i * 32, 42);
+        }
     }
 
     if (in->controller_connected) {
