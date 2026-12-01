@@ -119,11 +119,57 @@ static bool circle_hits_fence(const Fence *f, float x, float z, float radius) {
     return false;
 }
 
+static float river_closest(const River *rv, float x, float z, float *out_cx, float *out_cz, float *out_wy) {
+    float best_d2 = 1e12f;
+    float best_cx = x, best_cz = z, best_wy = 0.0f;
+    for (int i = 0; i < rv->num_pts - 1; i++) {
+        float ax = rv->rx[i], az = rv->rz[i];
+        float bx = rv->rx[i + 1], bz = rv->rz[i + 1];
+        float abx = bx - ax, abz = bz - az;
+        float len2 = abx * abx + abz * abz;
+        float t = (len2 > 1e-6f) ? ((x - ax) * abx + (z - az) * abz) / len2 : 0.0f;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        float cx = ax + abx * t;
+        float cz = az + abz * t;
+        float d2 = dist_sq(x, z, cx, cz);
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_cx = cx;
+            best_cz = cz;
+            best_wy = rv->water_y[i] + (rv->water_y[i + 1] - rv->water_y[i]) * t;
+        }
+    }
+    if (out_cx) *out_cx = best_cx;
+    if (out_cz) *out_cz = best_cz;
+    if (out_wy) *out_wy = best_wy;
+    return sqrtf(best_d2);
+}
+
+static bool is_on_bridge(const River *rv, float x, float z, float margin) {
+    if (rv->num_pts < 2) return false;
+    float dx = x - rv->bridge_x;
+    float dz = z - rv->bridge_z;
+    float c = cosf(-rv->bridge_yaw);
+    float s = sinf(-rv->bridge_yaw);
+    float lx = dx * c - dz * s;
+    float lz = dx * s + dz * c;
+    return fabsf(lx) <= (rv->bridge_hw - margin) && fabsf(lz) <= (rv->bridge_hl + 2.0f);
+}
+
+static bool circle_hits_river(const River *rv, float x, float z, float radius) {
+    if (rv->num_pts < 2) return false;
+    if (is_on_bridge(rv, x, z, 0.0f)) return false;
+    float d = river_closest(rv, x, z, NULL, NULL, NULL);
+    return d < (rv->half_width + radius);
+}
+
 bool world_is_point_blocked_for_tank(const World *w, float x, float z, float radius) {
     if (x < -WORLD_HALF_SIZE + radius || x > WORLD_HALF_SIZE - radius ||
         z < -WORLD_HALF_SIZE + radius || z > WORLD_HALF_SIZE - radius) {
         return true;
     }
+    if (circle_hits_river(&w->river, x, z, radius)) return true;
     for (int i = 0; i < w->num_lakes; i++) {
         if (circle_hits_lake(&w->lakes[i], x, z, radius)) return true;
     }
@@ -253,6 +299,18 @@ void world_resolve_tank_collision(const World *w, float *x, float *z, float radi
         }
     }
 
+    /* River (push tanks onto banks unless crossing the bridge) */
+    if (w->river.num_pts >= 2 && !is_on_bridge(&w->river, *x, *z, radius * 0.4f)) {
+        float cx, cz;
+        float d = river_closest(&w->river, *x, *z, &cx, &cz, NULL);
+        float min_d = w->river.half_width + radius;
+        if (d < min_d && d > 1e-4f) {
+            float pen = min_d - d;
+            *x += ((*x - cx) / d) * pen;
+            *z += ((*z - cz) / d) * pen;
+        }
+    }
+
     /* Trees (trunk push-out) */
     for (int i = 0; i < w->num_trees; i++) {
         const Tree *t = &w->trees[i];
@@ -289,6 +347,21 @@ static float raw_terrain_height(const World *w, float x, float z) {
 
 float world_height_at(const World *w, float x, float z) {
     float h = raw_terrain_height(w, x, z);
+    if (w->river.num_pts >= 2) {
+        float rwy = 0.0f;
+        float d = river_closest(&w->river, x, z, NULL, NULL, &rwy);
+        float bank_outer = w->river.half_width + 10.0f;
+        if (is_on_bridge(&w->river, x, z, 0.0f)) {
+            return rwy + 1.85f;
+        }
+        if (d <= w->river.half_width) {
+            h = rwy;
+        } else if (d < bank_outer) {
+            float t = (d - w->river.half_width) / 10.0f;
+            float s = t * t * (3.0f - 2.0f * t);
+            h = rwy + (h - rwy) * s;
+        }
+    }
     for (int i = 0; i < w->num_lakes; i++) {
         const Lake *lk = &w->lakes[i];
         float dx = x - lk->cx;
@@ -426,6 +499,49 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
     }
 
+    /* 0. Generate Procedural River between Spawn and Goal + Bridge */
+    {
+        River *rv = &w->river;
+        rv->num_pts = MAX_RIVER_PTS;
+        rv->half_width = rng_float(8.5f, 11.5f);
+
+        float sgx = w->goal_x - w->spawn_x;
+        float sgz = w->goal_z - w->spawn_z;
+        float sg_len = sqrtf(sgx * sgx + sgz * sgz) + 1e-4f;
+        float dir_x = sgx / sg_len;
+        float dir_z = sgz / sg_len;
+        float perp_x = -dir_z;
+        float perp_z =  dir_x;
+
+        float mid_t = rng_float(0.42f, 0.58f);
+        float mid_x = w->spawn_x + sgx * mid_t;
+        float mid_z = w->spawn_z + sgz * mid_t;
+        float r_phase = rng_float(0.0f, 6.283185f);
+        float r_amp = rng_float(18.0f, 34.0f);
+        float span = WORLD_HALF_SIZE + 20.0f;
+
+        for (int p = 0; p < rv->num_pts; p++) {
+            float u = -span + (2.0f * span) * ((float)p / (float)(rv->num_pts - 1));
+            float meander = sinf(u * 0.018f + r_phase) * r_amp;
+            float rx = mid_x + perp_x * u + dir_x * meander;
+            float rz = mid_z + perp_z * u + dir_z * meander;
+            rv->rx[p] = rx;
+            rv->rz[p] = rz;
+            rv->water_y[p] = raw_terrain_height(w, rx, rz) - 1.8f;
+        }
+
+        /* Place a bridge across the river near the middle corridor */
+        int b_idx = (rv->num_pts / 2) + rng_int(-2, 2);
+        rv->bridge_x = 0.5f * (rv->rx[b_idx] + rv->rx[b_idx + 1]);
+        rv->bridge_z = 0.5f * (rv->rz[b_idx] + rv->rz[b_idx + 1]);
+        float rdx = rv->rx[b_idx + 1] - rv->rx[b_idx];
+        float rdz = rv->rz[b_idx + 1] - rv->rz[b_idx];
+        /* Bridge spans perpendicular to river tangent */
+        rv->bridge_yaw = atan2f(-rdz, rdx);
+        rv->bridge_hw = 6.8f;
+        rv->bridge_hl = rv->half_width + 4.5f;
+    }
+
     /* 1. Generate Lakes (4 to 7) */
     int target_lakes = rng_int(4, 7);
     for (int attempt = 0; attempt < 80 && w->num_lakes < target_lakes; attempt++) {
@@ -433,10 +549,11 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         float cz = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
         float base_r = rng_float(14.0f, 28.0f);
 
-        /* Keep clear of player spawn and goal */
+        /* Keep clear of player spawn, goal, and river */
         float clr = (base_r + 28.0f) * (base_r + 28.0f);
         if (dist_sq(cx, cz, w->spawn_x, w->spawn_z) < clr) continue;
         if (dist_sq(cx, cz, w->goal_x, w->goal_z) < clr) continue;
+        if (river_closest(&w->river, cx, cz, NULL, NULL, NULL) < w->river.half_width + base_r + 14.0f) continue;
 
         /* Keep clear of other lakes */
         bool overlap = false;
@@ -479,6 +596,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         float clr = (r_bound + 24.0f) * (r_bound + 24.0f);
         if (dist_sq(x, z, w->spawn_x, w->spawn_z) < clr) continue;
         if (dist_sq(x, z, w->goal_x, w->goal_z) < clr) continue;
+        if (river_closest(&w->river, x, z, NULL, NULL, NULL) < w->river.half_width + r_bound + 10.0f) continue;
 
         bool overlap = false;
         for (int i = 0; i < w->num_lakes; i++) {
@@ -540,7 +658,8 @@ void world_generate(World *w, int board_num, unsigned int seed) {
 
             if (fabsf(sx) > WORLD_HALF_SIZE - 12.0f || fabsf(sz) > WORLD_HALF_SIZE - 12.0f ||
                 dist_sq(sx, sz, w->spawn_x, w->spawn_z) < 22.0f * 22.0f ||
-                dist_sq(sx, sz, w->goal_x, w->goal_z) < 22.0f * 22.0f) {
+                dist_sq(sx, sz, w->goal_x, w->goal_z) < 22.0f * 22.0f ||
+                river_closest(&w->river, sx, sz, NULL, NULL, NULL) < w->river.half_width + 8.0f) {
                 valid = false;
                 break;
             }
@@ -580,6 +699,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
 
         if (dist_sq(tx, tz, w->spawn_x, w->spawn_z) < 18.0f * 18.0f) continue;
         if (dist_sq(tx, tz, w->goal_x, w->goal_z) < 18.0f * 18.0f) continue;
+        if (river_closest(&w->river, tx, tz, NULL, NULL, NULL) < w->river.half_width + 6.0f) continue;
 
         bool blocked = false;
         for (int l = 0; l < w->num_lakes && !blocked; l++) {
@@ -625,6 +745,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
 
         if (dist_sq(sx, sz, w->spawn_x, w->spawn_z) < 12.0f * 12.0f) continue;
         if (dist_sq(sx, sz, w->goal_x, w->goal_z) < 12.0f * 12.0f) continue;
+        if (river_closest(&w->river, sx, sz, NULL, NULL, NULL) < w->river.half_width + 3.0f) continue;
 
         bool blocked = false;
         for (int l = 0; l < w->num_lakes && !blocked; l++) {
@@ -1167,6 +1288,96 @@ static void draw_shrub(SDL_Renderer *ren, const Shrub *sh, const Camera *cam, co
     }
 }
 
+static Vec3 bridge_pt(const River *rv, float lx, float ly, float lz) {
+    float c = cosf(rv->bridge_yaw);
+    float s = sinf(rv->bridge_yaw);
+    return vec3(rv->bridge_x + lx * c - lz * s, ly, rv->bridge_z + lx * s + lz * c);
+}
+
+static void draw_river(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec) {
+    const River *rv = &w->river;
+    if (rv->num_pts < 2) return;
+
+    float hw = rv->half_width;
+    float bank_hw = hw + 3.2f;
+
+    /* River water edges, raised banks, and animated flowing water streaks */
+    for (int i = 0; i < rv->num_pts - 1; i++) {
+        float x0 = rv->rx[i], z0 = rv->rz[i], y0 = rv->water_y[i];
+        float x1 = rv->rx[i + 1], z1 = rv->rz[i + 1], y1 = rv->water_y[i + 1];
+        float dx = x1 - x0, dz = z1 - z0;
+        float len = sqrtf(dx * dx + dz * dz) + 1e-4f;
+        float nx = -dz / len;
+        float nz =  dx / len;
+
+        /* Recessed water edge lines */
+        draw_line_3d(ren, vec3(x0 + nx * hw, y0, z0 + nz * hw),
+                     vec3(x1 + nx * hw, y1, z1 + nz * hw), cam, vp, 0, 225, 115, true);
+        draw_line_3d(ren, vec3(x0 - nx * hw, y0, z0 - nz * hw),
+                     vec3(x1 - nx * hw, y1, z1 - nz * hw), cam, vp, 0, 225, 115, true);
+
+        /* Surrounding bank top lines (higher than water) */
+        float by0 = y0 + 1.55f, by1 = y1 + 1.55f;
+        draw_line_3d(ren, vec3(x0 + nx * bank_hw, by0, z0 + nz * bank_hw),
+                     vec3(x1 + nx * bank_hw, by1, z1 + nz * bank_hw), cam, vp, 0, 120, 45, true);
+        draw_line_3d(ren, vec3(x0 - nx * bank_hw, by0, z0 - nz * bank_hw),
+                     vec3(x1 - nx * bank_hw, by1, z1 - nz * bank_hw), cam, vp, 0, 120, 45, true);
+
+        /* Animated flowing water dashes inside this river segment */
+        if (dist_sq(0.5f * (x0 + x1), 0.5f * (z0 + z1), cam->x, cam->z) < 250.0f * 250.0f) {
+            for (int lane = 0; lane < 3; lane++) {
+                float lat = ((float)lane - 1.0f) * (hw * 0.48f) + sinf((float)(i * 7 + lane * 3)) * 1.4f;
+                float flow = fmodf(time_sec * 0.55f + (float)lane * 0.33f + (float)(i % 3) * 0.19f, 1.0f);
+                float t0 = flow;
+                float t1 = flow + 0.22f;
+                if (t1 > 1.0f) t1 = 1.0f;
+                if (t1 - t0 > 0.04f) {
+                    Vec3 p0 = vec3(x0 + dx * t0 + nx * lat, y0 + (y1 - y0) * t0 + 0.05f, z0 + dz * t0 + nz * lat);
+                    Vec3 p1 = vec3(x0 + dx * t1 + nx * lat, y0 + (y1 - y0) * t1 + 0.05f, z0 + dz * t1 + nz * lat);
+                    draw_line_3d(ren, p0, p1, cam, vp, 0, 175, 95, true);
+                }
+            }
+        }
+    }
+
+    /* 3D Wireframe Bridge across the river */
+    float bwy = 0.0f;
+    river_closest(rv, rv->bridge_x, rv->bridge_z, NULL, NULL, &bwy);
+    float deck_y = bwy + 1.85f;
+    float rail_y = deck_y + 1.45f;
+    float bhw = rv->bridge_hw;
+    float bhl = rv->bridge_hl;
+
+    Vec3 d[4] = {
+        bridge_pt(rv, -bhw, deck_y, -bhl), bridge_pt(rv,  bhw, deck_y, -bhl),
+        bridge_pt(rv,  bhw, deck_y,  bhl), bridge_pt(rv, -bhw, deck_y,  bhl)
+    };
+    Vec3 r_top[4] = {
+        bridge_pt(rv, -bhw, rail_y, -bhl), bridge_pt(rv,  bhw, rail_y, -bhl),
+        bridge_pt(rv,  bhw, rail_y,  bhl), bridge_pt(rv, -bhw, rail_y,  bhl)
+    };
+    /* Deck edges & side truss rails */
+    draw_line_3d(ren, d[0], d[3], cam, vp, 0, 255, 100, true);
+    draw_line_3d(ren, d[1], d[2], cam, vp, 0, 255, 100, true);
+    draw_line_3d(ren, r_top[0], r_top[3], cam, vp, 0, 255, 100, true);
+    draw_line_3d(ren, r_top[1], r_top[2], cam, vp, 0, 255, 100, true);
+    for (int k = 0; k < 4; k++) {
+        draw_line_3d(ren, d[k], r_top[k], cam, vp, 0, 220, 80, true);
+        draw_line_3d(ren, bridge_pt(rv, (k == 0 || k == 3) ? -bhw : bhw, bwy, (k < 2) ? -bhl : bhl),
+                     d[k], cam, vp, 0, 175, 60, true);
+    }
+    /* Deck planks & side truss posts */
+    for (int pl = -3; pl <= 3; pl++) {
+        float lz = ((float)pl / 3.5f) * bhl;
+        draw_line_3d(ren, bridge_pt(rv, -bhw, deck_y, lz), bridge_pt(rv, bhw, deck_y, lz),
+                     cam, vp, 0, 185, 65, true);
+        draw_line_3d(ren, bridge_pt(rv, -bhw, deck_y, lz), bridge_pt(rv, -bhw, rail_y, lz),
+                     cam, vp, 0, 185, 65, true);
+        draw_line_3d(ren, bridge_pt(rv,  bhw, deck_y, lz), bridge_pt(rv,  bhw, rail_y, lz),
+                     cam, vp, 0, 185, 65, true);
+    }
+}
+
 void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec) {
     /* 1. Horizon line & distant mountain silhouette */
     int hy = (int)(vp->horizon_y + cam->pitch_offset);
@@ -1251,6 +1462,9 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
                          cam, vp, 0, 120, 60, true);
         }
     }
+
+    /* 3b. Procedural River & Bridge */
+    draw_river(w, ren, cam, vp, time_sec);
 
     /* 4. Fences (posts + 2 horizontal rails, with damage states) */
     for (int i = 0; i < w->num_fences; i++) {

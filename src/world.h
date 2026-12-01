@@ -13,6 +13,7 @@
 #define MAX_FENCE_PTS 7
 #define MAX_TREES 64
 #define MAX_SHRUBS 90
+#define MAX_RIVER_PTS 24
 #define MOUNTAIN_SEGMENTS 48
 
 typedef enum {
@@ -83,12 +84,25 @@ typedef struct {
 } Fence;
 
 typedef struct {
+    int num_pts;
+    float rx[MAX_RIVER_PTS];
+    float rz[MAX_RIVER_PTS];
+    float water_y[MAX_RIVER_PTS];
+    float half_width;
+    float bridge_x, bridge_z;
+    float bridge_yaw;
+    float bridge_hw, bridge_hl;
+} River;
+
+typedef struct {
     unsigned int seed;
     int board_num;
 
     float spawn_x, spawn_z, spawn_yaw;
     float goal_x, goal_z;
     float terrain_phase[4];
+
+    River river;
 
     int num_lakes;
     Lake lakes[MAX_LAKES];
