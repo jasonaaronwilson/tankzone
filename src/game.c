@@ -73,9 +73,11 @@ static void spawn_shell(GameState *gs, bool from_player, ShellKind kind, int dam
 
 static void spawn_enemies(GameState *gs, int wave) {
     memset(gs->enemies, 0, sizeof(gs->enemies));
-    int count = 4 + wave * 2;
+    int count = (gs->vehicle == VEH_HELI) ? (7 + wave * 3) : (4 + wave * 2);
     if (count > MAX_ENEMIES) count = MAX_ENEMIES;
 
+    float hs = gs->world.half_size;
+    float lat_spread = 110.0f * (hs / WORLD_HALF_SIZE_TANK);
     int spawned = 0;
     float sgx = gs->world.goal_x - gs->world.spawn_x;
     float sgz = gs->world.goal_z - gs->world.spawn_z;
@@ -83,7 +85,7 @@ static void spawn_enemies(GameState *gs, int wave) {
     float perp_x = -sgz / sg_len;
     float perp_z =  sgx / sg_len;
 
-    for (int attempt = 0; attempt < 500 && spawned < count; attempt++) {
+    for (int attempt = 0; attempt < 600 && spawned < count; attempt++) {
         EnemyRole role = (spawned % 3 == 0) ? ROLE_DEFENSIVE : ROLE_OFFENSIVE;
         float ex, ez;
         if (role == ROLE_DEFENSIVE) {
@@ -92,14 +94,14 @@ static void spawn_enemies(GameState *gs, int wave) {
             float rad = frand_range(22.0f, 72.0f);
             ex = gs->world.goal_x + cosf(ang) * rad;
             ez = gs->world.goal_z + sinf(ang) * rad;
-            if (fabsf(ex) > WORLD_HALF_SIZE - 14.0f || fabsf(ez) > WORLD_HALF_SIZE - 14.0f) continue;
+            if (fabsf(ex) > hs - 14.0f || fabsf(ez) > hs - 14.0f) continue;
         } else {
-            /* Offensive interceptors patrolling halfway across the battlefield */
-            float t = frand_range(0.28f, 0.72f);
-            float lat = frand_range(-110.0f, 110.0f);
+            /* Offensive interceptors patrolling along the route */
+            float t = frand_range(0.22f, 0.78f);
+            float lat = frand_range(-lat_spread, lat_spread);
             ex = gs->world.spawn_x + sgx * t + perp_x * lat;
             ez = gs->world.spawn_z + sgz * t + perp_z * lat;
-            if (fabsf(ex) > WORLD_HALF_SIZE - 16.0f || fabsf(ez) > WORLD_HALF_SIZE - 16.0f) continue;
+            if (fabsf(ex) > hs - 16.0f || fabsf(ez) > hs - 16.0f) continue;
         }
 
         float dx = ex - gs->px;
@@ -150,8 +152,9 @@ void game_generate_new_board(GameState *gs, int wave) {
     memset(gs->shells, 0, sizeof(gs->shells));
     memset(gs->particles, 0, sizeof(gs->particles));
 
+    float hs = (gs->vehicle == VEH_HELI) ? WORLD_HALF_SIZE_HELI : WORLD_HALF_SIZE_TANK;
     unsigned int seed = (unsigned int)time(NULL) ^ (unsigned int)(rand() << 16) ^ (unsigned int)(wave * 7919);
-    world_generate(&gs->world, wave, seed);
+    world_generate(&gs->world, wave, seed, hs);
     gs->px = gs->world.spawn_x;
     gs->pz = gs->world.spawn_z;
     gs->pyaw = gs->world.spawn_yaw;
@@ -371,7 +374,7 @@ static void update_shells(GameState *gs, float dt) {
             s->y += s->vy * sub_dt;
             s->z += s->vz * sub_dt;
 
-            if (fabsf(s->x) > WORLD_HALF_SIZE + 5.0f || fabsf(s->z) > WORLD_HALF_SIZE + 5.0f) {
+            if (fabsf(s->x) > gs->world.half_size + 5.0f || fabsf(s->z) > gs->world.half_size + 5.0f) {
                 s->active = false;
                 break;
             }
@@ -576,7 +579,7 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
         gs->px += sinf(gs->pyaw) * move_speed * dt;
         gs->pz += cosf(gs->pyaw) * move_speed * dt;
 
-        float limit = WORLD_HALF_SIZE - 4.0f;
+        float limit = gs->world.half_size - 4.0f;
         if (gs->px < -limit) gs->px = -limit;
         if (gs->px >  limit) gs->px =  limit;
         if (gs->pz < -limit) gs->pz = -limit;

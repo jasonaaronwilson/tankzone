@@ -5,14 +5,15 @@
 #include <SDL.h>
 #include <stdbool.h>
 
-#define WORLD_HALF_SIZE 300.0f
-#define MAX_LAKES 8
+#define WORLD_HALF_SIZE_TANK 300.0f
+#define WORLD_HALF_SIZE_HELI 660.0f
+#define MAX_LAKES 14
 #define MAX_LAKE_VERTS 14
-#define MAX_BUILDINGS 28
-#define MAX_FENCES 20
+#define MAX_BUILDINGS 48
+#define MAX_FENCES 32
 #define MAX_FENCE_PTS 7
-#define MAX_TREES 64
-#define MAX_SHRUBS 90
+#define MAX_TREES 110
+#define MAX_SHRUBS 140
 #define MAX_RIVER_PTS 24
 #define MOUNTAIN_SEGMENTS 48
 
@@ -97,6 +98,7 @@ typedef struct {
 typedef struct {
     unsigned int seed;
     int board_num;
+    float half_size;
 
     float spawn_x, spawn_z, spawn_yaw;
     float goal_x, goal_z;
@@ -124,7 +126,7 @@ typedef struct {
     float mountain_y[MOUNTAIN_SEGMENTS];
 } World;
 
-void world_generate(World *w, int board_num, unsigned int seed);
+void world_generate(World *w, int board_num, unsigned int seed, float half_size);
 void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec);
 
 /* Collision & spatial queries */

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tankzone-v10';
+const CACHE_NAME = 'tankzone-v11';
 const ASSETS = [
   './',
   './index.html',

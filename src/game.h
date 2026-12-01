@@ -6,7 +6,7 @@
 #include <SDL.h>
 #include <stdbool.h>
 
-#define MAX_ENEMIES 16
+#define MAX_ENEMIES 24
 #define MAX_SHELLS 64
 #define MAX_PARTICLES 160
 

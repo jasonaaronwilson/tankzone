@@ -165,8 +165,9 @@ static bool circle_hits_river(const River *rv, float x, float z, float radius) {
 }
 
 bool world_is_point_blocked_for_tank(const World *w, float x, float z, float radius) {
-    if (x < -WORLD_HALF_SIZE + radius || x > WORLD_HALF_SIZE - radius ||
-        z < -WORLD_HALF_SIZE + radius || z > WORLD_HALF_SIZE - radius) {
+    float hs = w->half_size;
+    if (x < -hs + radius || x > hs - radius ||
+        z < -hs + radius || z > hs - radius) {
         return true;
     }
     if (circle_hits_river(&w->river, x, z, radius)) return true;
@@ -188,7 +189,7 @@ bool world_is_point_blocked_for_tank(const World *w, float x, float z, float rad
 
 void world_resolve_tank_collision(const World *w, float *x, float *z, float radius) {
     /* Arena bounds */
-    float limit = WORLD_HALF_SIZE - radius;
+    float limit = w->half_size - radius;
     if (*x < -limit) *x = -limit;
     if (*x > limit) *x = limit;
     if (*z < -limit) *z = -limit;
@@ -449,9 +450,12 @@ bool world_has_line_of_sight(const World *w, float x0, float z0, float x1, float
     return true;
 }
 
-void world_generate(World *w, int board_num, unsigned int seed) {
+void world_generate(World *w, int board_num, unsigned int seed, float half_size) {
     w->seed = seed;
     w->board_num = board_num;
+    w->half_size = half_size;
+    float hs = half_size;
+    float scale = hs / WORLD_HALF_SIZE_TANK;
     w->num_lakes = 0;
     w->num_buildings = 0;
     w->num_fences = 0;
@@ -465,10 +469,10 @@ void world_generate(World *w, int board_num, unsigned int seed) {
     }
 
     /* Choose opposite-side Spawn and Goal positions */
-    float edge = WORLD_HALF_SIZE - 26.0f;
+    float edge = hs - 26.0f;
     int side = rng_int(0, 3);
-    float lat0 = rng_float(-80.0f, 80.0f);
-    float lat1 = rng_float(-80.0f, 80.0f);
+    float lat0 = rng_float(-80.0f * scale, 80.0f * scale);
+    float lat1 = rng_float(-80.0f * scale, 80.0f * scale);
     if (side == 0) { /* South -> North */
         w->spawn_x = lat0; w->spawn_z = -edge; w->spawn_yaw = 0.0f;
         w->goal_x  = lat1; w->goal_z  =  edge;
@@ -487,7 +491,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
     int volcano_idx = rng_int(4, MOUNTAIN_SEGMENTS - 5);
     for (int i = 0; i < MOUNTAIN_SEGMENTS; i++) {
         float ang = (float)i * (2.0f * 3.14159265f / MOUNTAIN_SEGMENTS);
-        float rad = 520.0f + rng_float(-20.0f, 20.0f);
+        float rad = hs + 220.0f + rng_float(-20.0f, 20.0f);
         w->mountain_x[i] = sinf(ang) * rad;
         w->mountain_z[i] = cosf(ang) * rad;
         if (i == volcano_idx) {
@@ -518,7 +522,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         float mid_z = w->spawn_z + sgz * mid_t;
         float r_phase = rng_float(0.0f, 6.283185f);
         float r_amp = rng_float(18.0f, 34.0f);
-        float span = WORLD_HALF_SIZE + 20.0f;
+        float span = hs + 20.0f;
 
         for (int p = 0; p < rv->num_pts; p++) {
             float u = -span + (2.0f * span) * ((float)p / (float)(rv->num_pts - 1));
@@ -542,11 +546,11 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         rv->bridge_hl = rv->half_width + 4.5f;
     }
 
-    /* 1. Generate Lakes (4 to 7) */
-    int target_lakes = rng_int(4, 7);
-    for (int attempt = 0; attempt < 80 && w->num_lakes < target_lakes; attempt++) {
-        float cx = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
-        float cz = rng_float(-WORLD_HALF_SIZE + 40.0f, WORLD_HALF_SIZE - 40.0f);
+    /* 1. Generate Lakes */
+    int target_lakes = (scale > 1.5f) ? rng_int(9, MAX_LAKES) : rng_int(4, 7);
+    for (int attempt = 0; attempt < 120 && w->num_lakes < target_lakes; attempt++) {
+        float cx = rng_float(-hs + 40.0f, hs - 40.0f);
+        float cz = rng_float(-hs + 40.0f, hs - 40.0f);
         float base_r = rng_float(14.0f, 28.0f);
 
         /* Keep clear of player spawn, goal, and river */
@@ -584,11 +588,11 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         lk->bound_r = max_r;
     }
 
-    /* 2. Generate Buildings (18 to 28) */
-    int target_bldgs = rng_int(18, 28);
-    for (int attempt = 0; attempt < 220 && w->num_buildings < target_bldgs; attempt++) {
-        float x = rng_float(-WORLD_HALF_SIZE + 20.0f, WORLD_HALF_SIZE - 20.0f);
-        float z = rng_float(-WORLD_HALF_SIZE + 20.0f, WORLD_HALF_SIZE - 20.0f);
+    /* 2. Generate Buildings */
+    int target_bldgs = (scale > 1.5f) ? rng_int(34, MAX_BUILDINGS) : rng_int(18, 28);
+    for (int attempt = 0; attempt < 320 && w->num_buildings < target_bldgs; attempt++) {
+        float x = rng_float(-hs + 20.0f, hs - 20.0f);
+        float z = rng_float(-hs + 20.0f, hs - 20.0f);
         float hx = rng_float(4.0f, 9.5f);
         float hz = rng_float(4.0f, 9.5f);
         float r_bound = sqrtf(hx * hx + hz * hz) + 4.0f;
@@ -639,15 +643,15 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
     }
 
-    /* 3. Generate Fences (10 to 18) */
-    int target_fences = rng_int(10, 18);
-    for (int attempt = 0; attempt < 150 && w->num_fences < target_fences; attempt++) {
+    /* 3. Generate Fences */
+    int target_fences = (scale > 1.5f) ? rng_int(20, MAX_FENCES) : rng_int(10, 18);
+    for (int attempt = 0; attempt < 220 && w->num_fences < target_fences; attempt++) {
         Fence f;
         f.num_pts = rng_int(3, MAX_FENCE_PTS);
         f.height = 2.2f;
 
-        float sx = rng_float(-WORLD_HALF_SIZE + 25.0f, WORLD_HALF_SIZE - 25.0f);
-        float sz = rng_float(-WORLD_HALF_SIZE + 25.0f, WORLD_HALF_SIZE - 25.0f);
+        float sx = rng_float(-hs + 25.0f, hs - 25.0f);
+        float sz = rng_float(-hs + 25.0f, hs - 25.0f);
         float ang = rng_float(0.0f, 6.283185f);
 
         bool valid = true;
@@ -656,7 +660,7 @@ void world_generate(World *w, int board_num, unsigned int seed) {
             f.py[p] = world_height_at(w, sx, sz);
             f.pz[p] = sz;
 
-            if (fabsf(sx) > WORLD_HALF_SIZE - 12.0f || fabsf(sz) > WORLD_HALF_SIZE - 12.0f ||
+            if (fabsf(sx) > hs - 12.0f || fabsf(sz) > hs - 12.0f ||
                 dist_sq(sx, sz, w->spawn_x, w->spawn_z) < 22.0f * 22.0f ||
                 dist_sq(sx, sz, w->goal_x, w->goal_z) < 22.0f * 22.0f ||
                 river_closest(&w->river, sx, sz, NULL, NULL, NULL) < w->river.half_width + 8.0f) {
@@ -691,11 +695,11 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
     }
 
-    /* 4. Generate Trees (44 to 64 across 4 species) */
-    int target_trees = rng_int(44, 64);
-    for (int attempt = 0; attempt < 300 && w->num_trees < target_trees; attempt++) {
-        float tx = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
-        float tz = rng_float(-WORLD_HALF_SIZE + 12.0f, WORLD_HALF_SIZE - 12.0f);
+    /* 4. Generate Trees */
+    int target_trees = (scale > 1.5f) ? rng_int(80, MAX_TREES) : rng_int(44, 64);
+    for (int attempt = 0; attempt < 420 && w->num_trees < target_trees; attempt++) {
+        float tx = rng_float(-hs + 12.0f, hs - 12.0f);
+        float tz = rng_float(-hs + 12.0f, hs - 12.0f);
 
         if (dist_sq(tx, tz, w->spawn_x, w->spawn_z) < 18.0f * 18.0f) continue;
         if (dist_sq(tx, tz, w->goal_x, w->goal_z) < 18.0f * 18.0f) continue;
@@ -737,11 +741,11 @@ void world_generate(World *w, int board_num, unsigned int seed) {
         }
     }
 
-    /* 5. Generate Small Shrubs (55 to 85) */
-    int target_shrubs = rng_int(55, 85);
-    for (int attempt = 0; attempt < 350 && w->num_shrubs < target_shrubs; attempt++) {
-        float sx = rng_float(-WORLD_HALF_SIZE + 8.0f, WORLD_HALF_SIZE - 8.0f);
-        float sz = rng_float(-WORLD_HALF_SIZE + 8.0f, WORLD_HALF_SIZE - 8.0f);
+    /* 5. Generate Small Shrubs */
+    int target_shrubs = (scale > 1.5f) ? rng_int(100, MAX_SHRUBS) : rng_int(55, 85);
+    for (int attempt = 0; attempt < 450 && w->num_shrubs < target_shrubs; attempt++) {
+        float sx = rng_float(-hs + 8.0f, hs - 8.0f);
+        float sz = rng_float(-hs + 8.0f, hs - 8.0f);
 
         if (dist_sq(sx, sz, w->spawn_x, w->spawn_z) < 12.0f * 12.0f) continue;
         if (dist_sq(sx, sz, w->goal_x, w->goal_z) < 12.0f * 12.0f) continue;
@@ -1445,41 +1449,46 @@ void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Vi
         draw_line_3d(ren, a0, a, cam, vp, 0, 65, 20, false);
     }
 
-    /* 2. Segmented terrain elevation mesh & perimeter */
+    /* 2. Segmented terrain elevation mesh & perimeter (culled around camera) */
+    float hs = w->half_size;
     float grid_step = 30.0f;
     float seg_step = 15.0f;
-    for (float g = -WORLD_HALF_SIZE; g <= WORLD_HALF_SIZE; g += grid_step) {
-        for (float s = -WORLD_HALF_SIZE; s < WORLD_HALF_SIZE; s += seg_step) {
+    float gx_min = floorf(fmaxf(-hs, cam->x - 240.0f) / grid_step) * grid_step;
+    float gx_max = ceilf(fminf(hs, cam->x + 240.0f) / grid_step) * grid_step;
+    float gz_min = floorf(fmaxf(-hs, cam->z - 240.0f) / grid_step) * grid_step;
+    float gz_max = ceilf(fminf(hs, cam->z + 240.0f) / grid_step) * grid_step;
+    float sx_min = floorf(fmaxf(-hs, cam->x - 240.0f) / seg_step) * seg_step;
+    float sx_max = ceilf(fminf(hs, cam->x + 240.0f) / seg_step) * seg_step;
+    float sz_min = floorf(fmaxf(-hs, cam->z - 240.0f) / seg_step) * seg_step;
+    float sz_max = ceilf(fminf(hs, cam->z + 240.0f) / seg_step) * seg_step;
+
+    for (float g = gx_min; g <= gx_max; g += grid_step) {
+        for (float s = sz_min; s < sz_max; s += seg_step) {
             float sn = s + seg_step;
-            if (dist_sq(g, s, cam->x, cam->z) < 230.0f * 230.0f) {
-                draw_line_3d(ren,
-                             vec3(g, world_height_at(w, g, s), s),
-                             vec3(g, world_height_at(w, g, sn), sn),
-                             cam, vp, 0, 95, 32, true);
-            }
-            if (dist_sq(s, g, cam->x, cam->z) < 230.0f * 230.0f) {
-                draw_line_3d(ren,
-                             vec3(s, world_height_at(w, s, g), g),
-                             vec3(sn, world_height_at(w, sn, g), g),
-                             cam, vp, 0, 95, 32, true);
-            }
+            if (sn > hs) sn = hs;
+            draw_line_3d(ren, vec3(g, world_height_at(w, g, s), s),
+                         vec3(g, world_height_at(w, g, sn), sn), cam, vp, 0, 95, 32, true);
+        }
+    }
+    for (float g = gz_min; g <= gz_max; g += grid_step) {
+        for (float s = sx_min; s < sx_max; s += seg_step) {
+            float sn = s + seg_step;
+            if (sn > hs) sn = hs;
+            draw_line_3d(ren, vec3(s, world_height_at(w, s, g), g),
+                         vec3(sn, world_height_at(w, sn, g), g), cam, vp, 0, 95, 32, true);
         }
     }
 
     /* Perimeter boundary posts */
-    for (float p = -WORLD_HALF_SIZE; p <= WORLD_HALF_SIZE; p += 30.0f) {
-        float y0 = world_height_at(w, p, -WORLD_HALF_SIZE);
-        float y1 = world_height_at(w, p,  WORLD_HALF_SIZE);
-        float y2 = world_height_at(w, -WORLD_HALF_SIZE, p);
-        float y3 = world_height_at(w,  WORLD_HALF_SIZE, p);
-        draw_line_3d(ren, vec3(p, y0, -WORLD_HALF_SIZE), vec3(p, y0 + 3.5f, -WORLD_HALF_SIZE),
-                     cam, vp, 0, 170, 50, true);
-        draw_line_3d(ren, vec3(p, y1, WORLD_HALF_SIZE), vec3(p, y1 + 3.5f, WORLD_HALF_SIZE),
-                     cam, vp, 0, 170, 50, true);
-        draw_line_3d(ren, vec3(-WORLD_HALF_SIZE, y2, p), vec3(-WORLD_HALF_SIZE, y2 + 3.5f, p),
-                     cam, vp, 0, 170, 50, true);
-        draw_line_3d(ren, vec3(WORLD_HALF_SIZE, y3, p), vec3(WORLD_HALF_SIZE, y3 + 3.5f, p),
-                     cam, vp, 0, 170, 50, true);
+    for (float p = -hs; p <= hs; p += 30.0f) {
+        float y0 = world_height_at(w, p, -hs);
+        float y1 = world_height_at(w, p,  hs);
+        float y2 = world_height_at(w, -hs, p);
+        float y3 = world_height_at(w,  hs, p);
+        draw_line_3d(ren, vec3(p, y0, -hs), vec3(p, y0 + 3.5f, -hs), cam, vp, 0, 170, 50, true);
+        draw_line_3d(ren, vec3(p, y1,  hs), vec3(p, y1 + 3.5f,  hs), cam, vp, 0, 170, 50, true);
+        draw_line_3d(ren, vec3(-hs, y2, p), vec3(-hs, y2 + 3.5f, p), cam, vp, 0, 170, 50, true);
+        draw_line_3d(ren, vec3( hs, y3, p), vec3( hs, y3 + 3.5f, p), cam, vp, 0, 170, 50, true);
     }
 
     /* 3. Lakes (shoreline + inner ripple ring + water shimmer dashes) */
