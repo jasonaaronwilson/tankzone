@@ -6,6 +6,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #define TANK_RADIUS 2.6f
 #define PLAYER_SPEED 26.0f
 #define PLAYER_TURN_SPEED 1.35f
@@ -162,10 +166,49 @@ void game_generate_new_board(GameState *gs, int wave) {
     spawn_enemies(gs, wave);
 }
 
+static VehicleType load_vehicle_pref(void) {
+#ifdef __EMSCRIPTEN__
+    int v = emscripten_run_script_int(
+        "(function(){ try { return localStorage.getItem('tankzone_vehicle') === '1' ? 1 : 0; } catch(e) { return 0; } })()");
+    return (v == 1) ? VEH_HELI : VEH_TANK;
+#else
+    const char *home = getenv("HOME");
+    if (!home) return VEH_TANK;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.tankzone_vehicle", home);
+    FILE *f = fopen(path, "r");
+    if (!f) return VEH_TANK;
+    int v = 0;
+    if (fscanf(f, "%d", &v) != 1) v = 0;
+    fclose(f);
+    return (v == 1) ? VEH_HELI : VEH_TANK;
+#endif
+}
+
+static void save_vehicle_pref(VehicleType v) {
+#ifdef __EMSCRIPTEN__
+    if (v == VEH_HELI) {
+        emscripten_run_script("try { localStorage.setItem('tankzone_vehicle', '1'); } catch(e) {}");
+    } else {
+        emscripten_run_script("try { localStorage.setItem('tankzone_vehicle', '0'); } catch(e) {}");
+    }
+#else
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.tankzone_vehicle", home);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", (v == VEH_HELI) ? 1 : 0);
+    fclose(f);
+#endif
+}
+
 void game_init(GameState *gs) {
     memset(gs, 0, sizeof(*gs));
     srand((unsigned int)time(NULL));
     gs->mode = STATE_TITLE;
+    gs->vehicle = load_vehicle_pref();
     gs->lives = 3;
     gs->wave = 1;
     game_generate_new_board(gs, 1);
@@ -658,6 +701,7 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
         gs->state_timer += dt;
         if (in->mode_toggle_pressed) {
             gs->vehicle = (gs->vehicle == VEH_TANK) ? VEH_HELI : VEH_TANK;
+            save_vehicle_pref(gs->vehicle);
             gs->state_timer = 0.0f;
         }
         if (in->new_board_pressed || fabsf(in->forward) > 0.2f || fabsf(in->turn) > 0.2f) {
@@ -703,8 +747,9 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
             gs->p_recoil -= 24.0f * dt;
             if (gs->p_recoil < 0.0f) gs->p_recoil = 0.0f;
         }
-        if (in->mode_toggle_pressed) {
+        if (gs->state_timer > 0.6f && in->mode_toggle_pressed) {
             gs->vehicle = (gs->vehicle == VEH_TANK) ? VEH_HELI : VEH_TANK;
+            save_vehicle_pref(gs->vehicle);
         }
         update_particles(gs, dt);
         gs->state_timer += dt;
