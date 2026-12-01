@@ -9,7 +9,12 @@
 #define TANK_RADIUS 2.6f
 #define PLAYER_SPEED 26.0f
 #define PLAYER_TURN_SPEED 1.85f
+#define HELI_SPEED 38.0f
+#define HELI_TURN_SPEED 2.25f
+#define HELI_HOVER_ALT 13.5f
 #define SHELL_SPEED 115.0f
+#define MG_SPEED 148.0f
+#define ROCKET_SPEED 128.0f
 
 static float wrap_angle(float a) {
     while (a > 3.14159265f) a -= 6.28318530f;
@@ -45,20 +50,22 @@ static void spawn_explosion(GameState *gs, float x, float y, float z, int count,
     }
 }
 
-static void spawn_shell(GameState *gs, bool from_player, float x, float y, float z,
-                        float yaw, float vy, float speed) {
+static void spawn_shell(GameState *gs, bool from_player, ShellKind kind, int damage,
+                        float x, float y, float z, float yaw, float vy, float speed) {
     for (int i = 0; i < MAX_SHELLS; i++) {
         if (!gs->shells[i].active) {
             Shell *s = &gs->shells[i];
             s->active = true;
             s->from_player = from_player;
+            s->kind = kind;
+            s->damage = damage;
             s->x = x;
             s->y = y;
             s->z = z;
             s->vx = sinf(yaw) * speed;
             s->vy = vy;
             s->vz = cosf(yaw) * speed;
-            s->life = 3.2f;
+            s->life = (kind == SHELL_MG) ? 1.6f : 3.2f;
             return;
         }
     }
@@ -125,6 +132,7 @@ static void spawn_enemies(GameState *gs, int wave) {
         e->fire_cooldown = frand_range(1.2f, 2.8f);
         e->speed = e->is_super ? (15.0f + wave * 0.7f) : (10.5f + wave * 0.5f);
         if (e->speed > 21.0f) e->speed = 21.0f;
+        e->hp = 3;
     }
     gs->enemies_alive = spawned;
 }
@@ -132,8 +140,11 @@ static void spawn_enemies(GameState *gs, int wave) {
 void game_generate_new_board(GameState *gs, int wave) {
     gs->wave = wave;
     gs->p_fire_cd = 0.0f;
+    gs->p_alt_fire_cd = 0.0f;
     gs->p_invuln = 2.2f;
     gs->p_recoil = 0.0f;
+    gs->p_tilt = 0.0f;
+    gs->mg_side = 1;
 
     memset(gs->shells, 0, sizeof(gs->shells));
     memset(gs->particles, 0, sizeof(gs->particles));
@@ -143,6 +154,7 @@ void game_generate_new_board(GameState *gs, int wave) {
     gs->px = gs->world.spawn_x;
     gs->pz = gs->world.spawn_z;
     gs->pyaw = gs->world.spawn_yaw;
+    gs->p_alt = world_height_at(&gs->world, gs->px, gs->pz) + HELI_HOVER_ALT;
     spawn_enemies(gs, wave);
 }
 
@@ -164,11 +176,14 @@ void game_start_new(GameState *gs) {
     gs->audio.sfx_wave = true;
 }
 
-static int find_auto_target(const GameState *gs, float max_deg, float *out_yaw, float *out_vy) {
+static int find_auto_target(const GameState *gs, float max_deg, float proj_speed, float *out_yaw, float *out_vy) {
     float max_rad = max_deg * (3.14159265f / 180.0f);
-    float best_dist2 = 175.0f * 175.0f;
+    float max_range = (gs->vehicle == VEH_HELI) ? 200.0f : 175.0f;
+    float best_dist2 = max_range * max_range;
     int best_idx = -1;
-    float my = world_height_at(&gs->world, gs->px, gs->pz) + 2.2f;
+    float my = (gs->vehicle == VEH_HELI)
+        ? (gs->p_alt - 0.6f)
+        : (world_height_at(&gs->world, gs->px, gs->pz) + 2.2f);
 
     for (int i = 0; i < MAX_ENEMIES; i++) {
         const EnemyTank *e = &gs->enemies[i];
@@ -182,14 +197,17 @@ static int find_auto_target(const GameState *gs, float max_deg, float *out_yaw, 
         float diff = fabsf(wrap_angle(yaw_to - gs->pyaw));
         if (diff > max_rad) continue;
 
-        if (!world_has_line_of_sight(&gs->world, gs->px, gs->pz, e->x, e->z)) continue;
+        if (gs->vehicle == VEH_TANK &&
+            !world_has_line_of_sight(&gs->world, gs->px, gs->pz, e->x, e->z)) {
+            continue;
+        }
 
         best_dist2 = d2;
         best_idx = i;
         if (out_yaw) *out_yaw = yaw_to;
         if (out_vy) {
             float d = sqrtf(d2);
-            float flight_t = d / SHELL_SPEED;
+            float flight_t = d / (proj_speed > 1.0f ? proj_speed : SHELL_SPEED);
             float target_y = world_height_at(&gs->world, e->x, e->z) + 1.5f;
             *out_vy = (target_y - my) / (flight_t > 0.02f ? flight_t : 0.02f);
         }
@@ -284,22 +302,29 @@ static void update_enemies(GameState *gs, float dt) {
             float muzzle_z = e->z + cosf(e->turret_yaw) * 3.4f;
             float muzzle_y = world_height_at(&gs->world, e->x, e->z) + 2.3f;
             float shot_spd = e->is_super ? 78.0f : 62.0f;
-            spawn_shell(gs, false, muzzle_x, muzzle_y, muzzle_z, e->turret_yaw, 0.0f, shot_spd);
+            float target_py = (gs->vehicle == VEH_HELI)
+                ? gs->p_alt
+                : (world_height_at(&gs->world, gs->px, gs->pz) + 2.0f);
+            float flight_t = dist / shot_spd;
+            float shot_vy = (target_py - muzzle_y) / (flight_t > 0.05f ? flight_t : 0.05f);
+            spawn_shell(gs, false, SHELL_CANNON, 1, muzzle_x, muzzle_y, muzzle_z, e->turret_yaw, shot_vy, shot_spd);
             e->fire_cooldown = e->is_super ? frand_range(1.5f, 2.4f) : frand_range(2.2f, 3.6f);
         }
 
-        /* Enemy vs Player tank collision */
-        float pdx = gs->px - e->x;
-        float pdz = gs->pz - e->z;
-        float pd2 = pdx * pdx + pdz * pdz;
-        float min_sep = TANK_RADIUS * 2.0f;
-        if (pd2 < min_sep * min_sep && pd2 > 1e-4f) {
-            float pd = sqrtf(pd2);
-            float push = 0.5f * (min_sep - pd);
-            gs->px += (pdx / pd) * push;
-            gs->pz += (pdz / pd) * push;
-            e->x -= (pdx / pd) * push;
-            e->z -= (pdz / pd) * push;
+        /* Enemy vs Player tank collision (ground mode only) */
+        if (gs->vehicle == VEH_TANK) {
+            float pdx = gs->px - e->x;
+            float pdz = gs->pz - e->z;
+            float pd2 = pdx * pdx + pdz * pdz;
+            float min_sep = TANK_RADIUS * 2.0f;
+            if (pd2 < min_sep * min_sep && pd2 > 1e-4f) {
+                float pd = sqrtf(pd2);
+                float push = 0.5f * (min_sep - pd);
+                gs->px += (pdx / pd) * push;
+                gs->pz += (pdz / pd) * push;
+                e->x -= (pdx / pd) * push;
+                e->z -= (pdz / pd) * push;
+            }
         }
     }
 
@@ -377,21 +402,30 @@ static void update_shells(GameState *gs, float dt) {
                     if (dx * dx + dz * dz < (TANK_RADIUS + 0.6f) * (TANK_RADIUS + 0.6f)) {
                         float ey = world_height_at(&gs->world, e->x, e->z);
                         if (s->y < ey - 0.3f || s->y > ey + 3.2f) continue;
-                        e->active = false;
                         s->active = false;
-                        gs->score += e->is_super ? 200 : 100;
-                        if (gs->score > gs->high_score) gs->high_score = gs->score;
-                        spawn_explosion(gs, e->x, ey + 1.8f, e->z, 28, 24.0f);
-                        gs->audio.sfx_explode = true;
+                        e->hp -= s->damage;
+                        if (e->hp <= 0) {
+                            e->active = false;
+                            gs->score += e->is_super ? 200 : 100;
+                            if (gs->score > gs->high_score) gs->high_score = gs->score;
+                            spawn_explosion(gs, e->x, ey + 1.8f, e->z, 28, 24.0f);
+                            gs->audio.sfx_explode = true;
+                        } else {
+                            spawn_explosion(gs, s->x, s->y, s->z, 8, 12.0f);
+                        }
                         break;
                     }
                 }
             } else {
                 float dx = s->x - gs->px;
                 float dz = s->z - gs->pz;
-                float py = world_height_at(&gs->world, gs->px, gs->pz);
+                float py = (gs->vehicle == VEH_HELI)
+                    ? gs->p_alt
+                    : world_height_at(&gs->world, gs->px, gs->pz);
+                float ymin = (gs->vehicle == VEH_HELI) ? (py - 1.6f) : (py - 0.3f);
+                float ymax = (gs->vehicle == VEH_HELI) ? (py + 2.0f) : (py + 3.2f);
                 if (dx * dx + dz * dz < (TANK_RADIUS + 0.4f) * (TANK_RADIUS + 0.4f) &&
-                    s->y >= py - 0.3f && s->y <= py + 3.2f) {
+                    s->y >= ymin && s->y <= ymax) {
                     s->active = false;
                     if (gs->p_invuln <= 0.0f) {
                         gs->lives--;
@@ -444,7 +478,10 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
 
     if (gs->mode == STATE_TITLE) {
         gs->pyaw += 0.18f * dt;
-        if (in->fire || in->start_pressed) {
+        if (in->mode_toggle_pressed) {
+            gs->vehicle = (gs->vehicle == VEH_TANK) ? VEH_HELI : VEH_TANK;
+        }
+        if (in->fire || in->alt_fire || in->start_pressed) {
             game_start_new(gs);
         }
         return;
@@ -466,9 +503,12 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
             gs->p_recoil -= 24.0f * dt;
             if (gs->p_recoil < 0.0f) gs->p_recoil = 0.0f;
         }
+        if (in->mode_toggle_pressed) {
+            gs->vehicle = (gs->vehicle == VEH_TANK) ? VEH_HELI : VEH_TANK;
+        }
         update_particles(gs, dt);
         gs->state_timer += dt;
-        if (gs->state_timer > 0.8f && (in->fire || in->start_pressed)) {
+        if (gs->state_timer > 0.8f && (in->fire || in->alt_fire || in->start_pressed)) {
             game_start_new(gs);
         }
         return;
@@ -498,6 +538,7 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
     }
 
     if (gs->p_fire_cd > 0.0f) gs->p_fire_cd -= dt;
+    if (gs->p_alt_fire_cd > 0.0f) gs->p_alt_fire_cd -= dt;
     if (gs->p_invuln > 0.0f) gs->p_invuln -= dt;
     if (gs->p_hit_timer > 0.0f) gs->p_hit_timer -= dt;
     if (gs->p_recoil > 0.0f) {
@@ -505,27 +546,78 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
         if (gs->p_recoil < 0.0f) gs->p_recoil = 0.0f;
     }
 
-    /* Player movement */
-    gs->pyaw = wrap_angle(gs->pyaw + in->turn * PLAYER_TURN_SPEED * dt);
-    float move_speed = in->forward * PLAYER_SPEED;
-    gs->px += sinf(gs->pyaw) * move_speed * dt;
-    gs->pz += cosf(gs->pyaw) * move_speed * dt;
-    world_resolve_tank_collision(&gs->world, &gs->px, &gs->pz, TANK_RADIUS);
+    /* Player movement & weapons by vehicle mode */
+    if (gs->vehicle == VEH_TANK) {
+        gs->pyaw = wrap_angle(gs->pyaw + in->turn * PLAYER_TURN_SPEED * dt);
+        float move_speed = in->forward * PLAYER_SPEED;
+        gs->px += sinf(gs->pyaw) * move_speed * dt;
+        gs->pz += cosf(gs->pyaw) * move_speed * dt;
+        world_resolve_tank_collision(&gs->world, &gs->px, &gs->pz, TANK_RADIUS);
 
-    gs->audio.engine_throttle = fminf(1.0f, fabsf(in->forward) + 0.5f * fabsf(in->turn));
+        gs->audio.engine_throttle = fminf(1.0f, fabsf(in->forward) + 0.5f * fabsf(in->turn));
 
-    /* Player fire (with +/- 12 degree barrel auto-targeting lock) */
-    if (in->fire && gs->p_fire_cd <= 0.0f) {
-        float aim_yaw = gs->pyaw;
-        float aim_vy = 0.0f;
-        find_auto_target(gs, 12.0f, &aim_yaw, &aim_vy);
-        float mx = gs->px + sinf(aim_yaw) * 3.2f;
-        float mz = gs->pz + cosf(aim_yaw) * 3.2f;
-        float my = world_height_at(&gs->world, gs->px, gs->pz) + 2.2f;
-        spawn_shell(gs, true, mx, my, mz, aim_yaw, aim_vy, SHELL_SPEED);
-        gs->p_fire_cd = 0.42f;
-        gs->p_recoil = 6.0f;
-        gs->audio.sfx_shoot = true;
+        /* Tank heavy cannon (with +/- 12 degree barrel auto-targeting lock) */
+        if ((in->fire || in->alt_fire) && gs->p_fire_cd <= 0.0f) {
+            float aim_yaw = gs->pyaw;
+            float aim_vy = 0.0f;
+            find_auto_target(gs, 12.0f, SHELL_SPEED, &aim_yaw, &aim_vy);
+            float mx = gs->px + sinf(aim_yaw) * 3.2f;
+            float mz = gs->pz + cosf(aim_yaw) * 3.2f;
+            float my = world_height_at(&gs->world, gs->px, gs->pz) + 2.2f;
+            spawn_shell(gs, true, SHELL_CANNON, 3, mx, my, mz, aim_yaw, aim_vy, SHELL_SPEED);
+            gs->p_fire_cd = 0.42f;
+            gs->p_recoil = 6.0f;
+            gs->audio.sfx_shoot = true;
+        }
+    } else { /* VEH_HELI */
+        gs->pyaw = wrap_angle(gs->pyaw + in->turn * HELI_TURN_SPEED * dt);
+        float move_speed = in->forward * HELI_SPEED;
+        gs->px += sinf(gs->pyaw) * move_speed * dt;
+        gs->pz += cosf(gs->pyaw) * move_speed * dt;
+
+        float limit = WORLD_HALF_SIZE - 4.0f;
+        if (gs->px < -limit) gs->px = -limit;
+        if (gs->px >  limit) gs->px =  limit;
+        if (gs->pz < -limit) gs->pz = -limit;
+        if (gs->pz >  limit) gs->pz =  limit;
+
+        float target_alt = world_height_at(&gs->world, gs->px, gs->pz) + HELI_HOVER_ALT;
+        gs->p_alt += (target_alt - gs->p_alt) * fminf(1.0f, 4.5f * dt);
+        gs->p_tilt += (in->forward * -16.0f - gs->p_tilt) * fminf(1.0f, 6.0f * dt);
+
+        gs->audio.engine_throttle = fminf(1.0f, 0.45f + 0.55f * fabsf(in->forward));
+
+        /* Primary fire: Twin Machine Guns (rapid fire, 1 damage per hit) */
+        if (in->fire && gs->p_fire_cd <= 0.0f) {
+            float aim_yaw = gs->pyaw + frand_range(-0.025f, 0.025f);
+            float aim_vy = -12.0f;
+            find_auto_target(gs, 10.0f, MG_SPEED, &aim_yaw, &aim_vy);
+            float side_off = (float)gs->mg_side * 0.75f;
+            gs->mg_side = -gs->mg_side;
+            float rx = cosf(gs->pyaw) * side_off;
+            float rz = -sinf(gs->pyaw) * side_off;
+            float mx = gs->px + sinf(gs->pyaw) * 2.4f + rx;
+            float mz = gs->pz + cosf(gs->pyaw) * 2.4f + rz;
+            float my = gs->p_alt - 0.8f;
+            spawn_shell(gs, true, SHELL_MG, 1, mx, my, mz, aim_yaw, aim_vy, MG_SPEED);
+            gs->p_fire_cd = 0.095f;
+            gs->p_recoil = 1.5f;
+            gs->audio.sfx_shoot = true;
+        }
+
+        /* Secondary fire: Heavy Rockets (+/- 14 degree auto-lock, 3 damage) */
+        if (in->alt_fire && gs->p_alt_fire_cd <= 0.0f) {
+            float aim_yaw = gs->pyaw;
+            float aim_vy = -10.5f;
+            find_auto_target(gs, 14.0f, ROCKET_SPEED, &aim_yaw, &aim_vy);
+            float mx = gs->px + sinf(aim_yaw) * 2.8f;
+            float mz = gs->pz + cosf(aim_yaw) * 2.8f;
+            float my = gs->p_alt - 1.0f;
+            spawn_shell(gs, true, SHELL_ROCKET, 3, mx, my, mz, aim_yaw, aim_vy, ROCKET_SPEED);
+            gs->p_alt_fire_cd = 0.65f;
+            gs->p_recoil = 5.0f;
+            gs->audio.sfx_shoot = true;
+        }
     }
 
     update_enemies(gs, dt);
@@ -845,7 +937,8 @@ static void draw_radar(const GameState *gs, SDL_Renderer *ren, const Viewport *v
 static void draw_reticle(const GameState *gs, const Camera *cam, SDL_Renderer *ren, const Viewport *vp) {
     int cx = vp->width / 2;
     int cy = (int)(vp->horizon_y + gs->p_recoil);
-    int target_idx = find_auto_target(gs, 12.0f, NULL, NULL);
+    float lock_deg = (gs->vehicle == VEH_HELI) ? 14.0f : 12.0f;
+    int target_idx = find_auto_target(gs, lock_deg, SHELL_SPEED, NULL, NULL);
     bool locked = (target_idx >= 0);
 
     Uint8 g = locked ? 255 : 190;
@@ -914,15 +1007,20 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
 
     Camera cam;
     cam.x = gs->px;
-    cam.y = world_height_at(&gs->world, gs->px, gs->pz) + 2.5f;
     cam.z = gs->pz;
     cam.yaw = gs->pyaw;
-    float h_ahead = world_height_at(&gs->world, gs->px + sinf(gs->pyaw) * 3.0f, gs->pz + cosf(gs->pyaw) * 3.0f);
-    float h_behind = world_height_at(&gs->world, gs->px - sinf(gs->pyaw) * 3.0f, gs->pz - cosf(gs->pyaw) * 3.0f);
-    float slope_pitch = (h_ahead - h_behind) * 18.0f;
-    if (slope_pitch > 45.0f) slope_pitch = 45.0f;
-    if (slope_pitch < -45.0f) slope_pitch = -45.0f;
-    cam.pitch_offset = gs->p_recoil + slope_pitch;
+    if (gs->vehicle == VEH_HELI && gs->mode != STATE_TITLE) {
+        cam.y = gs->p_alt + 0.35f * sinf(gs->total_time * 3.2f);
+        cam.pitch_offset = gs->p_recoil + gs->p_tilt - 24.0f;
+    } else {
+        cam.y = world_height_at(&gs->world, gs->px, gs->pz) + 2.5f;
+        float h_ahead = world_height_at(&gs->world, gs->px + sinf(gs->pyaw) * 3.0f, gs->pz + cosf(gs->pyaw) * 3.0f);
+        float h_behind = world_height_at(&gs->world, gs->px - sinf(gs->pyaw) * 3.0f, gs->pz - cosf(gs->pyaw) * 3.0f);
+        float slope_pitch = (h_ahead - h_behind) * 18.0f;
+        if (slope_pitch > 45.0f) slope_pitch = 45.0f;
+        if (slope_pitch < -45.0f) slope_pitch = -45.0f;
+        cam.pitch_offset = gs->p_recoil + slope_pitch;
+    }
 
     if (gs->p_hit_timer > 0.0f) {
         cam.pitch_offset += sinf(gs->total_time * 55.0f) * 8.0f * gs->p_hit_timer;
@@ -938,17 +1036,28 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
         }
     }
 
-    /* Shells */
+    /* Shells, MG tracers, and Rockets */
     for (int i = 0; i < MAX_SHELLS; i++) {
         const Shell *s = &gs->shells[i];
         if (!s->active) continue;
         Vec3 pos = vec3(s->x, s->y, s->z);
-        Vec3 tail = vec3(s->x - s->vx * 0.045f, s->y, s->z - s->vz * 0.045f);
-        Vec3 up = vec3(s->x, s->y + 0.35f, s->z);
-        Vec3 dn = vec3(s->x, s->y - 0.35f, s->z);
-        Uint8 b = s->from_player ? 150 : 60;
-        draw_line_3d(ren, tail, pos, &cam, vp, 0, 255, b, false);
-        draw_line_3d(ren, up, dn, &cam, vp, 0, 255, b, false);
+        if (s->kind == SHELL_MG) {
+            Vec3 tail = vec3(s->x - s->vx * 0.032f, s->y - s->vy * 0.032f, s->z - s->vz * 0.032f);
+            draw_line_3d(ren, tail, pos, &cam, vp, 0, 255, 190, false);
+        } else if (s->kind == SHELL_ROCKET) {
+            Vec3 tail = vec3(s->x - s->vx * 0.065f, s->y - s->vy * 0.065f, s->z - s->vz * 0.065f);
+            Vec3 up = vec3(s->x, s->y + 0.45f, s->z);
+            Vec3 dn = vec3(s->x, s->y - 0.45f, s->z);
+            draw_line_3d(ren, tail, pos, &cam, vp, 0, 255, 160, false);
+            draw_line_3d(ren, up, dn, &cam, vp, 0, 255, 210, false);
+        } else {
+            Vec3 tail = vec3(s->x - s->vx * 0.045f, s->y - s->vy * 0.045f, s->z - s->vz * 0.045f);
+            Vec3 up = vec3(s->x, s->y + 0.35f, s->z);
+            Vec3 dn = vec3(s->x, s->y - 0.35f, s->z);
+            Uint8 b = s->from_player ? 150 : 60;
+            draw_line_3d(ren, tail, pos, &cam, vp, 0, 255, b, false);
+            draw_line_3d(ren, up, dn, &cam, vp, 0, 255, b, false);
+        }
     }
 
     /* Wireframe Explosion Particles */
@@ -983,8 +1092,15 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     snprintf(buf, sizeof(buf), "TARGET  %dM", goal_dist);
     vfont_draw(ren, 22, 110, 14.0f, buf, 0, 255, 165);
 
+    if (gs->vehicle == VEH_HELI) {
+        int agl = (int)(gs->p_alt - world_height_at(&gs->world, gs->px, gs->pz));
+        snprintf(buf, sizeof(buf), "ALT %dM  HELI", agl);
+        vfont_draw(ren, 22, 132, 14.0f, buf, 0, 255, 190);
+    }
+
     /* Top-right: Lives & Controller indicator */
-    vfont_draw(ren, vp->width - 175, 18, 14.0f, "TANKS", 0, 200, 70);
+    vfont_draw(ren, vp->width - 175, 18, 14.0f,
+               (gs->vehicle == VEH_HELI) ? "CHOPPERS" : "TANKS", 0, 200, 70);
     for (int i = 0; i < gs->lives && i < 5; i++) {
         draw_mini_tank_icon(ren, vp->width - 175 + i * 32, 42);
     }
@@ -1000,22 +1116,40 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
 
     if (gs->mode == STATE_PLAYING) {
         draw_reticle(gs, &cam, ren, vp);
+        if (gs->vehicle == VEH_HELI) {
+            /* Subtle spinning rotor-blade silhouette at top of canopy */
+            int rrx = vp->width / 2;
+            int rry = 8;
+            int span = (int)(cosf(gs->total_time * 28.0f) * 260.0f);
+            SDL_SetRenderDrawColor(ren, 0, 145, 65, 255);
+            SDL_RenderDrawLine(ren, rrx - span, rry, rrx + span, rry);
+            vfont_draw_centered(ren, vp->width / 2, vp->height - 24, 12.0f,
+                                "SPACE/RT: MG   SHIFT/E/B/LT: ROCKETS", 0, 165, 70);
+        }
         if (gs->p_hit_timer > 0.45f) {
             draw_cracked_glass(ren, vp);
         }
         if (gs->p_invuln > 0.0f && ((int)(gs->total_time * 8.0f) % 2 == 0)) {
-            vfont_draw_centered(ren, vp->width / 2, vp->height - 42, 14.0f, "SHIELD ACTIVE", 0, 255, 120);
+            vfont_draw_centered(ren, vp->width / 2, vp->height - 46, 14.0f, "SHIELD ACTIVE", 0, 255, 120);
         }
     } else if (gs->mode == STATE_TITLE) {
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 70, 44.0f, "TANKZONE", 0, 255, 95);
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 12, 16.0f,
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 95, 44.0f, "TANKZONE", 0, 255, 95);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 42, 16.0f,
                             "REACH THE EXTRACTION BEACON ON THE OPPOSITE SIDE", 0, 190, 70);
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 30, 16.0f,
-                            "PAD: L-STICK DRIVE/TURN   RT OR A FIRE", 0, 210, 80);
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 56, 16.0f,
-                            "KB:  WASD/ARROWS MOVE     SPACE FIRE   N NEW BOARD", 0, 170, 65);
+
+        const char *mode_str = (gs->vehicle == VEH_TANK)
+            ? "[ TANK ]      HELICOPTER"
+            : "  TANK      [ HELICOPTER ]";
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 2, 22.0f, mode_str, 0, 255, 175);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 26, 12.0f,
+                            "(A/D OR LEFT/RIGHT TO SELECT VEHICLE)", 0, 160, 75);
+
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 60, 14.0f,
+                            "TANK: SPACE/RT CANNON   |   HELI: SPACE/RT MG + SHIFT/E/B/LT ROCKETS", 0, 210, 80);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 84, 14.0f,
+                            "WASD/L-STICK MOVE/TURN   N NEW BOARD   Q/ESC QUIT", 0, 170, 65);
         if (((int)(gs->total_time * 2.5f) % 2) == 0) {
-            vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 108, 20.0f,
+            vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 124, 20.0f,
                                 "PRESS FIRE OR START", 0, 255, 110);
         }
     } else if (gs->mode == STATE_WAVE_CLEAR) {
@@ -1028,10 +1162,14 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
         vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 28, 16.0f,
                             "PRESS START OR P TO RESUME", 0, 190, 70);
     } else if (gs->mode == STATE_GAME_OVER) {
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 36, 36.0f, "GAME OVER", 0, 255, 95);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 56, 36.0f, "GAME OVER", 0, 255, 95);
         snprintf(buf, sizeof(buf), "FINAL SCORE: %d", gs->score);
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 18, 20.0f, buf, 0, 220, 80);
-        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 60, 16.0f,
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 - 6, 20.0f, buf, 0, 220, 80);
+        const char *mode_str = (gs->vehicle == VEH_TANK)
+            ? "[ TANK ]      HELICOPTER"
+            : "  TANK      [ HELICOPTER ]";
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 34, 18.0f, mode_str, 0, 255, 175);
+        vfont_draw_centered(ren, vp->width / 2, vp->height / 2 + 72, 16.0f,
                             "PRESS FIRE OR START TO PLAY AGAIN", 0, 190, 70);
     }
 }

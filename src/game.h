@@ -7,7 +7,7 @@
 #include <stdbool.h>
 
 #define MAX_ENEMIES 16
-#define MAX_SHELLS 32
+#define MAX_SHELLS 64
 #define MAX_PARTICLES 160
 
 typedef enum {
@@ -18,10 +18,23 @@ typedef enum {
     STATE_GAME_OVER
 } GameMode;
 
+typedef enum {
+    VEH_TANK = 0,
+    VEH_HELI
+} VehicleType;
+
+typedef enum {
+    SHELL_CANNON = 0,
+    SHELL_MG,
+    SHELL_ROCKET
+} ShellKind;
+
 typedef struct {
     float forward;   /* -1.0 .. +1.0 */
     float turn;      /* -1.0 .. +1.0 */
     bool fire;
+    bool alt_fire;
+    bool mode_toggle_pressed;
     bool start_pressed;
     bool new_board_pressed;
     bool controller_connected;
@@ -45,11 +58,14 @@ typedef struct {
     float desired_yaw;
     float speed;
     float tread_phase;
+    int hp;
 } EnemyTank;
 
 typedef struct {
     bool active;
     bool from_player;
+    ShellKind kind;
+    int damage;
     float x, y, z;
     float vx, vy, vz;
     float life;
@@ -74,15 +90,20 @@ typedef struct {
 
 typedef struct {
     GameMode mode;
+    VehicleType vehicle;
     World world;
 
     /* Player */
     float px, pz;
+    float p_alt;
     float pyaw;
     float p_fire_cd;
+    float p_alt_fire_cd;
     float p_invuln;
     float p_hit_timer;
     float p_recoil;
+    float p_tilt;
+    int mg_side;
     int lives;
     int score;
     int high_score;

@@ -114,6 +114,7 @@ typedef struct {
     bool running;
     bool prev_start;
     bool prev_new_board;
+    bool prev_mode_toggle;
     bool prev_quit;
     Uint64 prev_ticks;
     double freq;
@@ -174,6 +175,10 @@ static void main_loop_step(void *arg) {
     if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) in.turn -= 1.0f;
     if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) in.turn += 1.0f;
     if (keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_Z]) in.fire = true;
+    if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT] ||
+        keys[SDL_SCANCODE_E] || keys[SDL_SCANCODE_F] || keys[SDL_SCANCODE_C]) {
+        in.alt_fire = true;
+    }
 
     bool start_down = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_P];
     bool new_board_down = keys[SDL_SCANCODE_N];
@@ -190,6 +195,7 @@ static void main_loop_step(void *arg) {
         float lx = normalize_axis(SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_LEFTX));
         float rx = normalize_axis(SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_RIGHTX));
         Sint16 rt = SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+        Sint16 lt = SDL_GameControllerGetAxis(ctx->pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
 
         in.forward += ly;
         in.turn += lx + rx * 0.75f;
@@ -201,9 +207,14 @@ static void main_loop_step(void *arg) {
 
         if (rt > 8000 ||
             SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_A) ||
-            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_X) ||
             SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             in.fire = true;
+        }
+        if (lt > 8000 ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_B) ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_X) ||
+            SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
+            in.alt_fire = true;
         }
 
         if (SDL_GameControllerGetButton(ctx->pad, SDL_CONTROLLER_BUTTON_START)) {
@@ -219,6 +230,10 @@ static void main_loop_step(void *arg) {
     if (in.forward < -1.0f) in.forward = -1.0f;
     if (in.turn > 1.0f) in.turn = 1.0f;
     if (in.turn < -1.0f) in.turn = -1.0f;
+
+    bool mode_toggle_down = fabsf(in.turn) > 0.55f || keys[SDL_SCANCODE_TAB];
+    in.mode_toggle_pressed = mode_toggle_down && !ctx->prev_mode_toggle;
+    ctx->prev_mode_toggle = mode_toggle_down;
 
     in.start_pressed = start_down && !ctx->prev_start;
     in.new_board_pressed = new_board_down && !ctx->prev_new_board;
