@@ -1380,9 +1380,11 @@ static void draw_river(const World *w, SDL_Renderer *ren, const Camera *cam, con
 
 void world_render(const World *w, SDL_Renderer *ren, const Camera *cam, const Viewport *vp, float time_sec) {
     /* 1. Horizon line & distant mountain silhouette */
-    int hy = (int)(vp->horizon_y + cam->pitch_offset);
+    float hy = vp->horizon_y + cam->pitch_offset;
+    float cx = vp->width * 0.5f;
+    float roll_dy = tanf(cam->roll) * cx;
     SDL_SetRenderDrawColor(ren, 0, 75, 20, 255);
-    SDL_RenderDrawLine(ren, 0, hy, vp->width, hy);
+    SDL_RenderDrawLine(ren, 0, (int)(hy + roll_dy), vp->width, (int)(hy - roll_dy));
 
     for (int i = 0; i < MOUNTAIN_SEGMENTS; i++) {
         int j = (i + 1) % MOUNTAIN_SEGMENTS;

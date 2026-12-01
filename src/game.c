@@ -11,7 +11,7 @@
 #define PLAYER_TURN_SPEED 1.85f
 #define HELI_SPEED 38.0f
 #define HELI_TURN_SPEED 2.25f
-#define HELI_HOVER_ALT 13.5f
+#define HELI_HOVER_ALT 22.0f
 #define SHELL_SPEED 115.0f
 #define MG_SPEED 148.0f
 #define ROCKET_SPEED 128.0f
@@ -144,6 +144,7 @@ void game_generate_new_board(GameState *gs, int wave) {
     gs->p_invuln = 2.2f;
     gs->p_recoil = 0.0f;
     gs->p_tilt = 0.0f;
+    gs->p_roll = 0.0f;
     gs->mg_side = 1;
 
     memset(gs->shells, 0, sizeof(gs->shells));
@@ -583,7 +584,9 @@ void game_update(GameState *gs, const PlayerInput *in, float dt) {
 
         float target_alt = world_height_at(&gs->world, gs->px, gs->pz) + HELI_HOVER_ALT;
         gs->p_alt += (target_alt - gs->p_alt) * fminf(1.0f, 4.5f * dt);
-        gs->p_tilt += (in->forward * -16.0f - gs->p_tilt) * fminf(1.0f, 6.0f * dt);
+        float target_tilt = (in->forward >= 0.0f) ? (in->forward * -28.0f) : (in->forward * -16.0f);
+        gs->p_tilt += (target_tilt - gs->p_tilt) * fminf(1.0f, 5.5f * dt);
+        gs->p_roll += (in->turn * 0.16f - gs->p_roll) * fminf(1.0f, 6.5f * dt);
 
         gs->audio.engine_throttle = fminf(1.0f, 0.45f + 0.55f * fabsf(in->forward));
 
@@ -1009,9 +1012,11 @@ void game_render(const GameState *gs, SDL_Renderer *ren, const Viewport *vp, con
     cam.x = gs->px;
     cam.z = gs->pz;
     cam.yaw = gs->pyaw;
+    cam.roll = 0.0f;
     if (gs->vehicle == VEH_HELI && gs->mode != STATE_TITLE) {
         cam.y = gs->p_alt + 0.35f * sinf(gs->total_time * 3.2f);
-        cam.pitch_offset = gs->p_recoil + gs->p_tilt - 24.0f;
+        cam.pitch_offset = gs->p_recoil + gs->p_tilt;
+        cam.roll = gs->p_roll;
     } else {
         cam.y = world_height_at(&gs->world, gs->px, gs->pz) + 2.5f;
         float h_ahead = world_height_at(&gs->world, gs->px + sinf(gs->pyaw) * 3.0f, gs->pz + cosf(gs->pyaw) * 3.0f);

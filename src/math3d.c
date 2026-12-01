@@ -50,10 +50,26 @@ bool project_line_3d(Vec3 a_world, Vec3 b_world, const Camera *cam, const Viewpo
     float hy = vp->horizon_y + cam->pitch_offset;
     float cx = vp->width * 0.5f;
 
-    *x0 = (int)(cx + (a.x / a.z) * vp->focal_len);
-    *y0 = (int)(hy - (a.y / a.z) * vp->focal_len);
-    *x1 = (int)(cx + (b.x / b.z) * vp->focal_len);
-    *y1 = (int)(hy - (b.y / b.z) * vp->focal_len);
+    float sx0 = (a.x / a.z) * vp->focal_len;
+    float sy0 = -(a.y / a.z) * vp->focal_len;
+    float sx1 = (b.x / b.z) * vp->focal_len;
+    float sy1 = -(b.y / b.z) * vp->focal_len;
+
+    if (fabsf(cam->roll) > 1e-4f) {
+        float cr = cosf(cam->roll);
+        float sr = sinf(cam->roll);
+        float rx0 = sx0 * cr + sy0 * sr;
+        float ry0 = -sx0 * sr + sy0 * cr;
+        float rx1 = sx1 * cr + sy1 * sr;
+        float ry1 = -sx1 * sr + sy1 * cr;
+        sx0 = rx0; sy0 = ry0;
+        sx1 = rx1; sy1 = ry1;
+    }
+
+    *x0 = (int)(cx + sx0);
+    *y0 = (int)(hy + sy0);
+    *x1 = (int)(cx + sx1);
+    *y1 = (int)(hy + sy1);
 
     if (avg_z) {
         *avg_z = 0.5f * (a.z + b.z);

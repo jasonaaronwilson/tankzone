@@ -103,6 +103,7 @@ typedef struct {
     float p_hit_timer;
     float p_recoil;
     float p_tilt;
+    float p_roll;
     int mg_side;
     int lives;
     int score;

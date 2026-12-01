@@ -13,6 +13,7 @@ typedef struct {
     float x, y, z;
     float yaw;
     float pitch_offset; /* subtle recoil/bump vertical screen shift */
+    float roll;         /* banking roll angle in radians */
 } Camera;
 
 typedef struct {
